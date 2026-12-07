@@ -1,0 +1,59 @@
+# LabFusion v1.14+ multiplayer-safe toggle switch with Poolee respawn reset.
+#
+#   python ultc.py examples/fusion_rpc_switch.ult --dump
+#   python ultc.py examples/fusion_rpc_switch.ult --stats
+#
+# Demonstrates:
+#   - 4-mode safe RPCBool.SetValue(...) != true (networked / offline / Purgatory / vanilla)
+#   - Idempotent Apply handlers safe for Late-Joiner Catchup replay
+#   - Poolee Spawn Gun respawn cleanup via `hasSpawnedOnce`
+#   - Rich-text `#` color tags inside string literals (supported since ultc 2.1)
+
+use root        ""                                   UnityEngine.Transform
+use reqToggle   "Logic/ReqPowerToggle"               UltEvents.UltEventHolder
+use appOn       "Logic/AppPowerOn"                   UltEvents.UltEventHolder
+use appOff      "Logic/AppPowerOff"                  UltEvents.UltEventHolder
+use rpcPower    "FusionSync/RPC_Power"               LabFusion.Marrow.Integration.RPCBool
+use lampGo      "Visuals/PowerLamp"
+use sfxClick    "SFX/SwitchClick"                    UnityEngine.AudioSource
+use hud         "Cockpit/StatusTMP"                  TMPro.TextMeshPro
+
+flag powerOn        = false
+flag hasSpawnedOnce = false
+
+# --- clean reset whenever BONELAB's Poolee reuses this prefab instance ---------------
+
+event root enable:
+    if hasSpawnedOnce:
+        powerOn = false
+        lampGo.SetActive(false)
+        hud.text = "<color=#8899AA>PWR: STANDBY</color>"
+    hasSpawnedOnce = true
+
+# --- local request: relay via Fusion when networked, otherwise apply locally ---------
+# RPCBool.SetValue returns:
+#   true  -> networked Fusion level (wait for onVariableChangedHolder)
+#   false -> single-player or Fusion Purgatory
+#   null  -> vanilla BONELAB without LabFusion installed
+
+event reqToggle holder:
+    if powerOn:
+        if (rpcPower.SetValue(false) as bool) != true:
+            call appOff
+    else:
+        if (rpcPower.SetValue(true) as bool) != true:
+            call appOn
+
+# --- idempotent apply holders (bound to RPCBool.onVariableChangedHolder) -------------
+
+event appOn holder:
+    powerOn = true
+    lampGo.SetActive(true)
+    sfxClick.Play()
+    hud.text = "<color=#57C97A>PWR: ONLINE #1</color>"
+
+event appOff holder:
+    powerOn = false
+    lampGo.SetActive(false)
+    sfxClick.Play()
+    hud.text = "<color=#F0655A>PWR: OFFLINE #0</color>"

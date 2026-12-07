@@ -1,0 +1,59 @@
+# Auto-tracking turret showcasing ultc 2.1 features:
+#   - wrap-safe `movetoangle` (auto-lowered from DeltaAngle + Clamp for IL2CPP safety)
+#   - dynamic `vec3(pitch, yaw, 0)` construction
+#   - `elif` threat-distance tiers
+#   - repeating `timer` guarded by a singleton flag
+#
+#   python ultc.py examples/turret_tracking.ult --dump --stats
+
+use logic    "Logic/TurretBrain"
+use pivot    "Rig/YawPivot"              UnityEngine.Transform
+use barrel   "Rig/YawPivot/PitchBarrel"  UnityEngine.Transform
+use target   "Logic/TrackedTarget"       UnityEngine.Transform
+use muzzle   "Rig/MuzzleFlash"
+use siren    "SFX/LockSiren"             UnityEngine.AudioSource
+use hud      "Rig/StatusTMP"             TMPro.TextMeshPro
+
+const SLEW_SPEED  = 90.0
+const MAX_PITCH   = 35.0
+const CLOSE_RANGE = 10.0
+const MID_RANGE   = 25.0
+
+var curYaw   = 0.0
+var curPitch = 0.0
+var distM    = 0.0
+flag armed   = false
+
+timer firePulse 0.25:
+    if armed:
+        muzzle.SetActive(false)
+        muzzle.SetActive(true)
+        call firePulse
+
+event logic fixed:
+    delta = target.position - pivot.position
+    distM = delta.magnitude
+
+    wantYaw   = atan2(delta.x, delta.z) * RAD2DEG
+    horiz     = max(0.01, sqrt(delta.x * delta.x + delta.z * delta.z))
+    wantPitch = clamp(-atan2(delta.y, horiz) * RAD2DEG, -MAX_PITCH, MAX_PITCH)
+
+    step     = SLEW_SPEED * fdt()
+    curYaw   = movetoangle(curYaw, wantYaw, step)
+    curPitch = movetoangle(curPitch, wantPitch, step)
+
+    pivot.localEulerAngles  = vec3(0, curYaw, 0)
+    barrel.localEulerAngles = vec3(curPitch, 0, 0)
+
+    if distM < CLOSE_RANGE:
+        hud.text = fmt("<color=#F0655A>LOCK {0:F1}m</color>", distM)
+        when !armed:
+            armed = true
+            siren.Play()
+            call firePulse
+    elif distM < MID_RANGE:
+        armed = false
+        hud.text = fmt("<color=#E6B450>TRACK {0:F1}m</color>", distM)
+    else:
+        armed = false
+        hud.text = "<color=#57C97A>SCANNING</color>"

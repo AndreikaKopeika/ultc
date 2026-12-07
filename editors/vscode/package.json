@@ -1,0 +1,35 @@
+{
+  "name": "ultc-lang",
+  "displayName": "ultc (UltEvents Language)",
+  "description": "Syntax highlighting, bracket matching, and comment toggling for .ult files compiled by ultc.",
+  "version": "2.1.0",
+  "publisher": "AndreikaKopeika",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "ult",
+        "aliases": [
+          "ultc",
+          "UltEvents"
+        ],
+        "extensions": [
+          ".ult"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ult",
+        "scopeName": "source.ult",
+        "path": "./syntaxes/ult.tmLanguage.json"
+      }
+    ]
+  }
+}

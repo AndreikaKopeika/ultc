@@ -1,0 +1,68 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "ultc",
+  "scopeName": "source.ult",
+  "patterns": [
+    { "include": "#strings" },
+    { "include": "#comments" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#enums" },
+    { "include": "#constants" },
+    { "include": "#builtins" },
+    { "include": "#numbers" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "strings": {
+      "name": "string.quoted.double.ult",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.ult",
+          "match": "\\\\[\"\\\\n]"
+        }
+      ]
+    },
+    "comments": {
+      "name": "comment.line.number-sign.ult",
+      "match": "#.*$"
+    },
+    "declarations": {
+      "match": "^\\s*(use|const|var|vec|flag|def|static|event|timer)\\b",
+      "captures": {
+        "1": { "name": "storage.type.ult" }
+      }
+    },
+    "keywords": {
+      "name": "keyword.control.ult",
+      "match": "\\b(if|elif|when|else|while|repeat|call|as|update|fixed|late|awake|start|enable|disable|destroy|holder|delayed|zoneEnter|zoneExit|zoneOnce)\\b"
+    },
+    "types": {
+      "name": "entity.name.type.ult",
+      "match": "\\b(float|vec3|vec2|bool|string|quat|obj|tf|void)\\b"
+    },
+    "enums": {
+      "name": "constant.language.enum.ult",
+      "match": "\\b(Force|Impulse|VelocityChange|Acceleration|Locked|Limited|Free|Self|World)\\b"
+    },
+    "constants": {
+      "name": "constant.language.ult",
+      "match": "\\b(true|false|up|down|fwd|back|right|left|zero|one|PI|DEG2RAD|RAD2DEG|MAXFLOAT|param0|param1|param2|param3)\\b"
+    },
+    "builtins": {
+      "name": "support.function.ult",
+      "match": "\\b(abs|sign|sqrt|floor|ceil|round|sin|cos|tan|asin|acos|atan|atan2|pow|exp|log|min|max|clamp|clamp01|lerp|lerpu|unlerp|smoothstep|moveto|pingpong|repeat|approx|deltaangle|lerpangle|movetoangle|dot|cross|scale|dist|mag|sqrmag|normalize|vlerp|vlerpu|vslerp|vmoveto|clampmag|project|onplane|reflect|angle|signedangle|vmin|vmax|dot2|mag2|dist2|normalize2|euler|inverse|qslerp|qlerp|lookrot|angleaxis|fromto|qangle|qrotateto|gravity|dt|fdt|now|rand|name_of|destroy|instantiate|concat|fmt|vec3|vec2)\\b(?=\\s*\\()"
+    },
+    "numbers": {
+      "name": "constant.numeric.ult",
+      "match": "\\b(\\d+\\.\\d*(?:[eE][-+]?\\d+)?|\\.\\d+(?:[eE][-+]?\\d+)?|\\d+(?:[eE][-+]?\\d+)?)\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.ult",
+      "match": "(>=|<=|==|!=|&&|\\|\\||\\+=|-=|[-+*/%=<>!])"
+    }
+  }
+}

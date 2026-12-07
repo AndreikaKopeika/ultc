@@ -1,0 +1,104 @@
+# The Plaiddle Poddle flight model, written for ultc.
+#
+#   python ultc.py example-plane.ult --dump
+#   python ultc.py example-plane.ult -p Assets/Plane.prefab
+#
+# 104 calls come out of this. See references/vehicles.md for what each block does and why
+# the numbers are what they are.
+
+# --- targets -------------------------------------------------------------------------
+# "" is the prefab root. A name with a component refers to that component (instance calls
+# target it); a name without one refers to the GameObject (SetActive, activeInHierarchy).
+
+use plane   ""                           UnityEngine.Rigidbody
+use tf      ""                           UnityEngine.Transform
+use col     "--- Center Of Lift ---"     UnityEngine.Transform
+use com     "--- Center Of Mass ---"     UnityEngine.Transform
+use stick   "Logic/Flightstick"          UnityEngine.Transform
+use neutral "Logic/Flight Stick Neutral" UnityEngine.Transform
+use ailL    "Logic/Alieron Left"         UnityEngine.ConfigurableJoint
+use ailR    "Logic/Alieron Right"        UnityEngine.ConfigurableJoint
+use rudder  "Logic/Rudder"               UnityEngine.ConfigurableJoint
+use handle  "Logic/Throttle Handle"      UnityEngine.Transform
+use start   "Logic/Throttle Start Pos"   UnityEngine.Transform
+use lrotor  "Logic/Left Rotor"           UnityEngine.Rigidbody
+use rrotor  "Logic/Right Rotor"          UnityEngine.Rigidbody
+use loop    "Logic/Throttle Loop"        UnityEngine.AudioSource
+use yaw     "Logic/Yaw Speed Handler"    UnityEngine.Transform
+use ctrl    "Logic/Turn Force/DummyController" SLZ.Marrow.BaseController
+use lock    "Logic/Door Lock"            UnityEngine.Transform
+use latch   "Logic/Door Latch"           UnityEngine.Transform
+
+use doorEv  "Logic/Door Events"
+use liftGo  "Logic/Lift Equation"
+use dragGo  "Logic/Directional Drag"
+use forceGo "Logic/Flight Force Logic"
+use animGo  "Logic/Alieron Anim"
+use thrGo   "Logic/Throttle Logic"
+use turnGo  "Logic/Turn Force"
+use checkGo "Logic/Door Checker"
+
+# --- centre of mass, pushed into the Rigidbody once at spawn -------------------------
+
+event com enable:
+    plane.centerOfMass = com.localPosition
+
+# --- lift: world-vertical, scaled by how upright the aircraft is ---------------------
+# scale() is component-wise, so only up.y survives from gravity's Y-only vector.
+# Applied above the centre of mass, which is what makes it self-levelling.
+
+event liftGo fixed:
+    k = clamp01((plane.velocity.magnitude - 5) / 8)
+    plane.AddForceAtPosition(k * scale(gravity() * -1.8, tf.up), col.position, Acceleration)
+
+# --- directional drag: bleed off everything except forward motion --------------------
+# This is the block that makes it fly like an aircraft rather than a thrown brick.
+
+event dragGo fixed:
+    vlocal = tf.InverseTransformDirection(plane.velocity) as vec3
+    plane.AddForce(tf.TransformDirection(scale(vlocal, (1,1,0))) as vec3 * -3, Acceleration)
+
+# --- pitch and roll, read off the physical stick's deflection ------------------------
+
+event forceGo fixed:
+    vlocal    = tf.InverseTransformDirection(plane.velocity) as vec3
+    authority = clamp01(dot(vlocal, (0,0,1)) / 0.6)
+    plane.AddRelativeTorque(dot(stick.forward, neutral.up) * authority * (6000,0,0), Acceleration)
+    plane.AddRelativeTorque(dot(stick.right,   neutral.up) * authority * (0,0,-6000), Acceleration)
+
+# --- control surfaces chase the stick, as real jointed bodies ------------------------
+
+event animGo fixed:
+    delta = inverse(neutral.rotation) * stick.rotation
+    ailL.targetRotation = delta
+    ailR.targetRotation = delta
+
+# --- throttle: thrust, prop spin, engine sound, forward drag -------------------------
+# Enabled by the ignition, so a dead engine also means no forward drag.
+
+event thrGo fixed:
+    t = clamp01(dist(handle.localPosition, start.localPosition) * 10)
+    plane.AddRelativeForce(t * (0,0,16), Acceleration)
+    lrotor.AddRelativeTorque(t * (0, 1000,0), Acceleration)
+    rrotor.AddRelativeTorque(t * (0,-1000,0), Acceleration)
+    loop.pitch  = clamp(t * 10, 0, 1.4)
+    loop.volume = clamp01(t * 100)
+    plane.AddForce(plane.velocity * -0.3, Acceleration)
+
+# --- yaw: sampled in Update, applied in FixedUpdate ----------------------------------
+# The scratch Transform is the variable that carries the value between the two.
+
+event turnGo update:
+    stickY = dot(ctrl.GetThumbStickAxis() as vec2, (0,1))
+    k      = clamp01((plane.velocity.magnitude - 5) / 8)
+    yaw.localPosition     = (stickY * k) * (0,-3.25,0)
+    rudder.targetRotation = euler(stickY * (0,0,-35))
+
+event turnGo fixed:
+    plane.AddRelativeTorque(yaw.localPosition, Acceleration)
+
+# --- door: open when the latch is more than 5 cm from the lock -----------------------
+# ">=" compiles to the Clamp/Approximately trick; UltEvents has no comparison operators.
+
+event checkGo late:
+    doorEv.SetActive(dist(lock.position, latch.position) >= 0.05)
