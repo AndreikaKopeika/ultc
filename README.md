@@ -141,7 +141,7 @@ python -m unittest discover -s tests -v
 python ultsim.py --selftest
 ```
 
-Both suites run automatically on Ubuntu and Windows across Python 3.9–3.12 via [GitHub Actions](.github/workflows/ci.yml).
+Both suites run automatically on Ubuntu and Windows across Python 3.11–3.13 via [GitHub Actions](.github/workflows/ci.yml).
 
 ---
 
