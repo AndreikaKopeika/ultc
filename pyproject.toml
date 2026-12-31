@@ -4,28 +4,26 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ultc"
-version = "2.1.0"
-description = "Compile a clean expression language into Unity UltEvents persistent calls — with an offline simulator and Unity Editor applier."
+version = "3.1.0"
+description = "Compiles scripts to Unity UltEvents for BONELAB mods. Takes its own small language, Python, JavaScript, C# and Rust."
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.8"
-authors = [
-    { name = "AndreikaKopeika" },
-]
-keywords = ["unity", "ultevents", "bonelab", "marrow", "compiler", "gamedev"]
+requires-python = ">=3.11"
+authors = [{ name = "AndreikaKopeika" }]
+keywords = ["unity", "ultevents", "bonelab", "marrow", "compiler"]
 classifiers = [
-    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
-    "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Topic :: Software Development :: Compilers",
-    "Topic :: Games/Entertainment",
 ]
 
 [project.scripts]
-ultc = "ultc:main"
-ultsim = "ultsim:main"
+ultc = "ultc.cli:main"
+ultsim = "ultc.cli:simulate"
 
 [tool.setuptools]
-py-modules = ["ultc", "ultsim"]
+packages = ["ultc", "ultc.languages"]
+
+[tool.setuptools.package-data]
+ultc = ["api.json.gz"]

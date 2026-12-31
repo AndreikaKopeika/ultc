@@ -1,4 +1,4 @@
-"""Comprehensive unit & integration test suite for ultc and ultsim."""
+"""Compiler output, diagnostics, the examples and the command line."""
 import io
 import json
 import os
@@ -12,7 +12,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import ultc
-import ultsim
+from ultc import api, sim
 
 
 def compile_plan(src, prefab=''):
@@ -125,7 +125,7 @@ event tf holder:
         calls = plan['events'][0]['calls']
         # Only get_localPosition + set_localPosition (0 extra multiply/dot calls!)
         self.assertEqual(len(calls), 2)
-        s = ultsim.Sim(plan)
+        s = sim.Sim(plan)
         s.fire('tf', '_Event')
         self.assertEqual(s.objects['tf'].pos, [0.0, 3.5, 0.0])
 
@@ -138,7 +138,7 @@ event tf holder:
     tf.localPosition = (x, 2, z)
 """
         plan, _ = compile_plan(src)
-        s = ultsim.Sim(plan)
+        s = sim.Sim(plan)
         s.fire('tf', '_Event')
         self.assertEqual(s.objects['tf'].pos, [1.0, 2.0, 4.0])
 
@@ -158,7 +158,7 @@ event go fixed:
         grade = 1
 """
         plan, _ = compile_plan(src)
-        s = ultsim.Sim(plan)
+        s = sim.Sim(plan)
         for score, expected in ((95, 4), (82, 3), (70, 2), (40, 1)):
             s.objects['var_score'].pos[1] = float(score)
             s.step('go')
@@ -230,13 +230,142 @@ event go holder:
         self.assertTrue(any('unusedVar' in w for w in comp.warnings))
 
 
-class SimulatorAndExamplesTests(unittest.TestCase):
-    def test_builtin_ultsim_selftest_passes(self):
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            rc = ultsim.selftest()
-        self.assertEqual(rc, 0, buf.getvalue())
+class RuntimeSemanticsTests(unittest.TestCase):
+    """Behaviour confirmed by running compiled plans in Unity 2021.3.16f1 with real UltEvents."""
 
+    HEAD = 'use go "X"\nuse tf "X" UnityEngine.Transform\nuse rb "X" UnityEngine.Rigidbody\n'
+
+    def methods(self, plan):
+        return [c['method'].split(',')[0].split('.')[-1] + '.' + c['method'].rsplit('.', 1)[-1]
+                if not c['target'] else c['method']
+                for b in plan['events'] for c in b['calls']]
+
+    def rejects(self, src, fragment):
+        with self.assertRaises(ultc.UltError) as ctx:
+            compile_plan(self.HEAD + src)
+        self.assertIn(fragment, str(ctx.exception))
+
+    def test_space_enum_matches_unity(self):
+        self.assertEqual(api.load().enum('UnityEngine.Space'), {'World': 0, 'Self': 1})
+
+    def test_accumulation_never_goes_through_world_space(self):
+        plan, _ = compile_plan(self.HEAD + 'var n = 0\nvec v\nevent go fixed:\n'
+                               '    n += 1\n    n -= 3\n    v += (1, 2, 3)\n    repeat i 3:\n'
+                               '        n += i\n')
+        self.assertNotIn('Translate', self.methods(plan))
+        s = sim.Sim(plan)
+        s.step('go', ticks=2)
+        self.assertEqual(s.var('n'), 2)
+        self.assertEqual(s.vec_var('v'), [2.0, 4.0, 6.0])
+
+    def test_if_and_else_do_not_refire_on_respawn(self):
+        plan, _ = compile_plan(self.HEAD + 'flag f = true\nvar n = 0\nvar m = 0\n'
+                               'event go fixed:\n    if f:\n        n += 1\n    else:\n'
+                               '        m += 1\n')
+        s = sim.Sim(plan)
+        s.step('go')
+        s.respawn()
+        s.set_active('flag_f', False)
+        s.step('go')
+        s.respawn()
+        self.assertEqual((s.var('n'), s.var('m')), (1, 1))
+
+    def test_if_arm_may_reenter_itself(self):
+        plan, _ = compile_plan('use go "X"\nuse h "H" UltEvents.UltEventHolder\nvar n = 0\n'
+                               'event h holder:\n    if n < 5:\n        n += 1\n        call h\n'
+                               'event go fixed:\n    call h\n')
+        s = sim.Sim(plan)
+        s.step('go')
+        self.assertEqual(s.var('n'), 5)
+
+    def test_impure_calls_are_never_merged(self):
+        rnd = 'static R = "UnityEngine.Random, UnityEngine.CoreModule"\n'
+        plan, _ = compile_plan(self.HEAD + rnd + 'use p "P"\nvar a = 0\nevent go fixed:\n'
+                               '    a = rand(0, 1) - rand(0, 1)\n'
+                               '    a = (R.Range(0, 1) as float) - (R.Range(0, 1) as float)\n'
+                               '    x = instantiate(p)\n    y = instantiate(p)\n')
+        m = self.methods(plan)
+        self.assertEqual((m.count('Random.Range'), m.count('Object.Instantiate')), (4, 2))
+
+    def test_pure_static_alias_is_still_shared(self):
+        plan, _ = compile_plan(self.HEAD + 'static M = "UnityEngine.Mathf, UnityEngine.CoreModule"\n'
+                               'var a = 2\nevent go fixed:\n'
+                               '    a = (M.Sqrt(a) as float) + (M.Sqrt(a) as float)\n')
+        self.assertEqual(self.methods(plan).count('Mathf.Sqrt'), 1)
+
+    def test_string_concatenation_of_numbers_and_bools(self):
+        plan, _ = compile_plan('use hud "H" TMPro.TextMeshPro\nvar a = 5\nflag f = true\n'
+                               'event hud holder:\n'
+                               '    hud.text = "a=" + a + " b=" + (a + 1.5) + " c=" + 5 + " d=" + f\n')
+        s = sim.Sim(plan)
+        s.fire('hud', '_Event')
+        self.assertEqual(s.objects['hud'].text, 'a=5 b=6.5 c=5 d=True')
+        for b in plan['events']:
+            for c in b['calls']:
+                for a in c['args']:
+                    self.assertIsInstance(a.get('str', ''), str)
+
+    def test_vec2_length_uses_methods_that_exist(self):
+        plan, _ = compile_plan(self.HEAD + 'vec s = (3, 4, 0)\nvec z\nvar m = 0\nvar y = 0\n'
+                               'var c = 9\nevent go fixed:\n    v = vec2(s.x, s.y)\n'
+                               '    m = v.magnitude\n    y = normalize(v).y\n'
+                               '    c = vec2(z.x, z.y).normalized.y\n')
+        self.assertFalse({'Vector2.Magnitude', 'Vector2.Normalize'} & set(self.methods(plan)))
+        s = sim.Sim(plan)
+        s.step('go')
+        self.assertAlmostEqual(s.var('m'), 5.0)
+        self.assertAlmostEqual(s.var('y'), 0.8)
+        self.assertEqual(s.var('c'), 0.0)
+
+    def test_logical_operators_need_no_generated_objects(self):
+        plan, comp = compile_plan('use go "X"\nflag a = false\nflag b = false\nvar r = 0\n'
+                                  'event go fixed:\n    r = 0\n    if a && b:\n        r += 1\n'
+                                  '    if a || b:\n        r += 10\n')
+        self.assertFalse([o for o in plan['objects'] if o['name'].startswith('bool')])
+        for a, b, want in ((0, 0, 0), (1, 0, 10), (0, 1, 10), (1, 1, 11)):
+            s = sim.Sim(plan)
+            s.set_active('flag_a', a)
+            s.set_active('flag_b', b)
+            s.step('go')
+            self.assertEqual(s.var('r'), want)
+
+    def test_fmt_is_split_when_it_has_more_values_than_one_call_takes(self):
+        plan, _ = compile_plan('use hud "H" TMPro.TextMeshPro\nvar a = 1\nvar b = 2\nvar c = 3\nvar d = 4\n'
+                               'event hud holder:\n    hud.text = fmt("{0}-{1}-{2}-{3:F1}-{0}", a, b, c, d)\n')
+        s = sim.Sim(plan)
+        s.fire('hud', '_Event')
+        self.assertEqual(s.objects['hud'].text, '1-2-3-4.0-1')
+        self.rejects('use hud "H" TMPro.TextMeshPro\nevent go fixed:\n    hud.text = fmt("{1}", 1)\n', 'only 1 value')
+
+    def test_property_type_mismatch_is_reported(self):
+        self.rejects('var a = 1\nevent go fixed:\n    rb.velocity = a\n', 'takes a vec3')
+        self.rejects('event go fixed:\n    rb.velocity = 5\n', 'takes a vec3')
+        self.rejects('event go fixed:\n    rb.mass = (1, 2, 3)\n', 'takes a float')
+
+    def test_custom_component_may_reuse_a_unity_property_name(self):
+        plan, _ = compile_plan('use c "X" My.Gauge\nvar a = 1\nevent c holder:\n'
+                               '    c.velocity = a\n')
+        arg = plan['events'][0]['calls'][-1]['args'][0]
+        self.assertEqual(arg['s'].split(',')[0], 'System.Single')
+
+    def test_param_only_where_the_event_passes_one(self):
+        op = 'static OP = "Some.Type, Some.Assembly"\nuse z "Z" SLZ.Marrow.Zones.ZoneEvents\n'
+        compile_plan(self.HEAD + op + 'event z zoneEnter:\n    OP.Use(param0)\n')
+        self.rejects(op + 'event go fixed:\n    OP.Use(param0)\n', 'no parameters')
+        self.rejects(op + 'event z zoneEnter:\n    OP.Use(param1)\n', '1 parameter')
+        plan, _ = compile_plan(self.HEAD + op + 'flag f = true\nevent z zoneEnter:\n    if f:\n        OP.Use(param0)\n')
+        s = sim.Sim(plan)
+        seen = []
+        s.mock('Type', 'Use', seen.append)
+        s.fire('z', 'onZoneEnter', s.objects['go'])
+        self.assertEqual(seen, [[s.objects['go']]])
+
+    def test_recursive_macro_is_an_error_not_a_crash(self):
+        self.rejects('def d(x) = d(x) + 1\nvar a = 0\nevent go fixed:\n    a = d(a)\n',
+                     'recursive')
+
+
+class SimulatorAndExamplesTests(unittest.TestCase):
     def test_fusion_rpc_switch_example_all_4_modes_and_poolee_reset(self):
         path = os.path.join(ROOT, 'examples', 'fusion_rpc_switch.ult')
         with open(path, encoding='utf-8') as f:
@@ -244,7 +373,7 @@ class SimulatorAndExamplesTests(unittest.TestCase):
         self.assertEqual(comp.warnings, [])
 
         # Mode 1: Single-player / Purgatory (SetValue returns False) -> local fallback runs
-        s = ultsim.Sim(plan)
+        s = sim.Sim(plan)
         s.mock('rpcPower', 'SetValue', False)
         s.fire('root', '_EnableEvent')
         s.fire('reqToggle', '_Event')
@@ -257,13 +386,13 @@ class SimulatorAndExamplesTests(unittest.TestCase):
         self.assertIn('STANDBY', s.objects['hud'].text)
 
         # Mode 2: Vanilla without Fusion (SetValue returns None) -> local fallback runs
-        s2 = ultsim.Sim(plan)
+        s2 = sim.Sim(plan)
         s2.mock('rpcPower', 'SetValue', None)
         s2.fire('reqToggle', '_Event')
         self.assertTrue(s2.flag('powerOn'))
 
         # Mode 3: Networked Fusion (SetValue returns True) -> skips duplicate local call
-        s3 = ultsim.Sim(plan)
+        s3 = sim.Sim(plan)
         s3.mock('rpcPower', 'SetValue', True)
         s3.fire('reqToggle', '_Event')
         self.assertFalse(s3.flag('powerOn'))  # waits for Fusion onVariableChangedHolder
@@ -274,7 +403,7 @@ class SimulatorAndExamplesTests(unittest.TestCase):
             plan, comp = compile_plan(f.read(), 'Assets/Turret.prefab')
         self.assertEqual(comp.warnings, [])
 
-        s = ultsim.Sim(plan, fdt=0.1)
+        s = sim.Sim(plan, fdt=0.1)
         s.objects['pivot'].pos = [0.0, 0.0, 0.0]
         s.objects['target'].pos = [5.0, 0.0, 0.0]  # 5m to the right (+90 deg yaw, close range)
         s.step('logic', ticks=3)
@@ -294,7 +423,7 @@ class SimulatorAndExamplesTests(unittest.TestCase):
             plan, comp = compile_plan(f.read(), 'Assets/Plane.prefab')
         self.assertEqual(comp.warnings, [])
         self.assertEqual(len(plan['events']), 9)
-        self.assertEqual(sum(len(b['calls']) for b in plan['events']), 101)
+        self.assertEqual(sum(len(b['calls']) for b in plan['events']), 79)
 
 
 class CliTests(unittest.TestCase):

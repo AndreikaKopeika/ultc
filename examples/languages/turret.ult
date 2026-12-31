@@ -1,0 +1,45 @@
+# A turret that turns to its target, fires while the target is close, and reloads.
+
+use base    ""       Rigidbody
+use head    "Head"   Transform
+use target  "Target" Transform
+use label   "Label"  TextMesh
+use shot    "Shot"   AudioSource
+use trigger "Zone"   ZoneEvents
+
+expose RANGE     = 12
+const TURN_SPEED = 90
+const MAGAZINE   = 5
+
+var ammo: int = MAGAZINE
+var cooldown
+flag armed
+
+func fire():
+    ammo -= 1
+    cooldown = 0.25
+    shot.Play()
+    base.AddForce(head.forward * -40, Impulse)
+
+func state(distance: float) -> string:
+    if !armed:
+        return "off"
+    if distance > RANGE:
+        return "far"
+    return "ready" if ammo > 0 else "reload"
+
+event trigger zoneEnter:
+    armed = true
+
+event base fixed:
+    to_target = target.position - head.position
+    distance = to_target.magnitude
+    cooldown = max(0, cooldown - fdt)
+    if armed && distance > 0.1:
+        head.rotation = Quaternion.RotateTowards(head.rotation, lookrot(to_target), TURN_SPEED * fdt)
+    if armed && distance <= RANGE && ammo > 0 && cooldown <= 0:
+        fire()
+    when ammo <= 0:
+        after 2:
+            ammo = MAGAZINE
+    label.text = f"{state(distance)} {ammo}/{MAGAZINE} {distance:F1} m"

@@ -1,0 +1,9 @@
+{
+  "Event": { "prefix": "event", "body": ["event ${1:target} ${2|fixed,update,start,holder,zoneEnter,zoneExit,triggerEnter,collisionEnter|}:", "    $0"] },
+  "Object": { "prefix": "use", "body": "use ${1:name} \"${2:path}\" ${3:Transform}" },
+  "Function": { "prefix": "func", "body": ["func ${1:name}(${2:x: float}) -> ${3:float}:", "    return $0"] },
+  "If": { "prefix": "if", "body": ["if ${1:condition}:", "    $0"] },
+  "When it becomes true": { "prefix": "when", "body": ["when ${1:condition}:", "    $0"] },
+  "Repeat": { "prefix": "repeat", "body": ["repeat ${1:i} ${2:10}:", "    $0"] },
+  "Later": { "prefix": "after", "body": ["after ${1:1}:", "    $0"] }
+}

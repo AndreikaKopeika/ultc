@@ -1,284 +1,282 @@
-# The `ultc` Language Reference (v2.1)
+# The ultc language
 
-A small expression language that compiles directly to Unity **UltEvents** persistent calls.
-UltEvents has no float addition, no variables, no comparisons, no branches, and no loops — all
-of which are expressible, awkwardly, and `ultc` automates the lowering while optimizing away
-unnecessary calls.
-
-See [toolchain.md](toolchain.md) for CLI flags, the Unity Editor window, binding validation, and
-the offline simulator (`ultsim`).
-
-## Contents
-- [Mental model](#mental-model)
-- [Lexical structure](#lexical-structure)
-- [Types](#types)
-- [Declarations](#declarations)
-- [Event blocks & timers](#event-blocks--timers)
-- [Statements](#statements)
-- [Expressions](#expressions)
-- [Built-in functions](#built-in-functions)
-- [How each construct is lowered](#how-each-construct-is-lowered)
-- [Scope rules](#scope-rules)
-- [Cost model](#cost-model)
-- [Limits](#limits)
-
-## Mental model
-
-Two things happen at two different times:
-
-- **Compile time:** `const`, `def`, locals (`x = ...`), constant folding (scalar, vector,
-  comparisons, pure math builtins), and common subexpression elimination (CSE). None of this
-  exists in the built prefab — a local is a *name for a call's return value*, not storage.
-- **Run time:** Every call in the emitted list, plus the GameObjects generated under `__ultc/`
-  to hold persistent state, branches, loops, and timers.
+A script names objects of a prefab, declares what has to be remembered, and says what happens in
+which event. Blocks are marked by indentation and comments start with `#`.
 
 ```ult
-speed = plane.velocity.magnitude     # compile-time name for the result of two calls
-var speed = 0                        # run-time storage: a generated Transform under __ultc/
+use door "Door" Transform
+use button "Button" UltEventHolder
+
+flag open
+
+event button holder:
+    open = !open
+
+event door fixed:
+    angle = 90 if open else 0
+    door.localRotation = qrotateto(door.localRotation, euler(0, angle, 0), 120 * fdt)
 ```
-
-An event block's call list is a **dataflow graph**: call `7` can read call `3`'s return value
-(`$3`), and that is the only way a temporary value moves within a single call list.
-
-## Lexical structure
-
-- **Comments** start with `#` outside double-quoted strings and run to end of line (`#` inside
-  strings like `"<color=#4EA1FF>ALT #1</color>"` is preserved verbatim).
-- **Indentation** is significant (`event`, `timer`, `if`, `elif`, `when`, `else`, `while`,
-  `repeat`). Tabs count as four spaces.
-- **Line continuation** is automatic whenever parentheses `(...)` remain open.
-- **Identifiers:** `[A-Za-z_][A-Za-z_0-9]*`.
-- **Numbers:** decimal floats (`1`, `1.5`, `.5`, `1e-3`). There is no separate integer type.
-- **Strings:** double-quoted with `\"`, `\\`, and `\n` escapes.
-- **Keywords:** `use const var vec flag def static event timer param0 param1 param2 param3 if
-  elif when else while repeat call as true false`.
-
-## Types
-
-| Type | Written as | Notes |
-|---|---|---|
-| `float` | `1.5`, `-2`, `1e3` | only numeric type; boxed invisibly into `Vector3.y` across arithmetic |
-| `vec3` | `(1, 0, 0)` or `vec3(x, y, z)` | supports both compile-time literals and runtime expressions |
-| `vec2` | `(0, 1)` or `vec2(x, y)` | supports both compile-time literals and runtime expressions |
-| `quat` | — | produced by `euler()`, `angleaxis()`, `.rotation`, etc. |
-| `bool` | `true`, `false` | |
-| `string` | `"text"` | `+` concatenates strings; `fmt()` formats values |
-| `obj` | bare target name or `param0..3` | passed as a `UnityEngine.Object` argument |
-| `tf` | `UnityEngine.Transform` target | typed for `SetParent` / `set_parent` validation |
-| `enum` | `Acceleration`, `Free`, … | `ForceMode`, `ConfigurableJointMotion`, `Space` |
-
-Built-in enum literals:
-- `ForceMode`: `Force`, `Impulse`, `VelocityChange`, `Acceleration`
-- `ConfigurableJointMotion`: `Locked`, `Limited`, `Free`
-- `Space`: `Self`, `World`
 
 ## Declarations
 
-All declarations live at column 0 before or between event blocks.
+They stand at the beginning of a line, in any order.
 
-### `use` — name a hierarchy target
+| Declaration | Meaning |
+|---|---|
+| `prefab "Assets/Door.prefab"` | the prefab to write into |
+| `use name "Path/In/Prefab" Component` | an object of the prefab; `""` is the root; without a component it is the GameObject |
+| `const NAME = 5` | a value known when compiling; costs nothing |
+| `expose NAME = 5` | a constant that can be changed in the Unity window or with `--set NAME=7` |
+| `var name = 0` | a value that is remembered between events |
+| `vec name = (0, 0, 0)` | the same as `var name: vec3` |
+| `flag name = true` | the same as `var name: bool` |
+| `def kmh(v) = v * 3.6` | an expression that is put in place of its call |
+| `func name(x: float) -> float:` | a function |
+| `timer name 0.5:` | a block that runs half a second after `name.Invoke()` |
+| `static Name = "Full.Type, Assembly"` | a type that ultc does not know |
+| `event target kind:` | what happens in an event |
 
-```ult
-use plane ""            UnityEngine.Rigidbody
-use tf    ""            UnityEngine.Transform
-use hud   "HUD/Panel"
-```
+## Types
 
-Paths are relative to the prefab root (`""` = root). With a component type, calls bind to that
-component; without one, calls bind to the `GameObject` (`SetActive`, `activeInHierarchy`).
+`float`, `int`, `bool`, `string`, `vec2`, `vec3`, `quat`, `color`, and every class of the game, such
+as `Rigidbody` or `MarrowEntity`. `auto` means "whatever is passed".
 
-### `const` — compile-time constant
-
-```ult
-const STALL_SPEED = 13
-const HALF        = 1 / 2
-const GRAV_DIR    = -(0, 1, 0) * 9.81
-const MAX_TURN    = abs(-45)
-```
-
-Folded into literals at compile time; zero runtime cost.
-
-### `var`, `vec`, `flag` — run-time persistent state
+A type is written after a colon. Where it is left out, it follows from the value:
 
 ```ult
-var  speed   = 0              # float  in __ultc/var_speed.localPosition.y
-vec  lastPos = (0, 0, 0)      # vec3   in __ultc/vec_lastPos.localPosition
-flag armed   = false          # bool   in __ultc/flag_armed.activeSelf
+use h "" UltEventHolder
+
+var speed                   # float, 0
+var ammo: int = 5
+var last: GameObject        # null
+var angle: quat = euler(0, 90, 0)
+
+event h holder:
+    ammo -= 1
 ```
 
-These survive between frames and cross between event blocks. Initializers are type-checked at
-compile time.
+A `var` without a type that starts with a whole number is a float. A local name is an `int` as long
+as only whole numbers are put into it.
 
-### `def` — inline expression macro
+## Events
+
+| Kind | When |
+|---|---|
+| `update`, `fixed`, `late` | every frame, every physics step, after every frame |
+| `awake`, `start`, `enable`, `disable`, `destroy` | in the life of the object |
+| `holder`, `delayed` | when something invokes the UltEventHolder or DelayedUltEventHolder |
+| `zoneEnter`, `zoneExit`, `zoneOnce` | an entity in a Marrow zone |
+| `triggerEnter`, `triggerStay`, `triggerExit` | a collider in a trigger |
+| `collisionEnter`, `collisionStay`, `collisionExit` | a collision |
+
+Any other UltEvent of a component is reached by its class and field:
+`event target SomeComponent._SomeEvent:`. A missing component of an event is added.
+
+What an event passes is called `param0`, `param1` and so on:
 
 ```ult
-def kmh(v)         = v * 3.6
-def remap(x, a, b) = clamp01((x - a) / (b - a))
+use zone "Zone" ZoneEvents
+
+event zone zoneEnter:
+    if param0 != null:
+        print(f"{param0.name} came in")
 ```
 
-Expanded at the call site, participating in constant folding and CSE. Expression-only, no
-recursion.
-
-### `static` — bind any .NET / Unity static method
-
-```ult
-static Regex = "System.Text.RegularExpressions.Regex, System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
-...
-    ok = Regex.IsMatch(path, "^(?!.*Networked)") as bool
-```
-
-## Event blocks & timers
-
-```ult
-event <target> <kind>:
-    <body>
-```
-
-| Kind | Component | Field |
-|---|---|---|
-| `update` / `fixed` / `late` | `UltEvents.UpdateEvents` | `_UpdateEvent` / `_FixedUpdateEvent` / `_LateUpdateEvent` |
-| `awake` / `start` | `UltEvents.LifeCycleEvents` | `_AwakeEvent` / `_StartEvent` |
-| `enable` / `disable` / `destroy` | `UltEvents.LifeCycleEvents` | `_EnableEvent` / `_DisableEvent` / `_DestroyEvent` |
-| `holder` | `UltEvents.UltEventHolder` | `_Event` |
-| `delayed` | `UltEvents.DelayedUltEventHolder` | `_Event` |
-| `zoneEnter` / `zoneExit` / `zoneOnce` | `SLZ.Marrow.Zones.ZoneEvents` | `onZoneEnter` / `onZoneExit` / `onZoneEnterOneShot` |
-
-Declaring two top-level event blocks targeting the exact same `(target, component, field)` is a
-compile error so one block can never silently overwrite another.
-
-### `timer` — delayed / repeating block
-
-```ult
-timer beep 0.75:
-    horn.Play()
-```
-
-Generates `__ultc/timer_beep` with a `DelayedUltEventHolder` (`_Delay = 0.75`). Trigger with
-`call beep`. Ending a timer with `call beep` creates a repeating tick (gate it behind an `if`
-flag and guard against duplicate loops on `Poolee` respawns).
+An event of one object may be declared once.
 
 ## Statements
 
 ```ult
-x = expr                     # compile-time local, or write to var/vec/flag
-x += expr                    # var/vec only — lowered to a single Transform.Translate call
-x -= expr
-target.property = expr       # emits set_<property>
-target.Method(a, b)          # emits instance call
-target.Method(a) as vec3     # records explicit return type
-call holderTarget            # emits holderTarget.Invoke()
+use body "" Rigidbody
+use spark "Spark"
+use sound "Sound" AudioSource
+var n = 0
+
+event body fixed:
+    speed = body.velocity.magnitude     # a local name
+    n += 1                              # also -= *= /= %=
+    body.velocity.y = 0                 # one part of a vector
+
+    if speed > 10:
+        n = 0
+    elif speed > 5:
+        n = 1
+    else:
+        n = 2
+
+    when speed > 20:                    # once, when it becomes true
+        sound.Play()
+    else:                               # once, when it stops being true
+        sound.Stop()
+
+    repeat i 3:                         # i is 0, 1, 2
+        if i == n:
+            continue
+        print(i)
+
+    while n > 0:
+        n -= 1
+        if n == 7:
+            break
+
+    after 0.5:                          # later; the rest does not wait
+        spark.SetActive(false)
+
+    if speed < 1:
+        return
+    spark.SetActive(true)
 ```
 
-### `if`, `elif`, `else` and `when`
+`pass` does nothing. A block started with `after` keeps the values that local names had when it was
+started. There is one place for them: if the same `after` is started again before it ran, it runs twice,
+and both times with the newer values. When the object is despawned, blocks that still wait are forgotten.
 
-- **`if` / `elif` / `else`** are **level-triggered**: the matching branch runs on **every**
-  evaluation.
-- **`when` / `else`** are **edge-triggered**: the `when` arm fires only when the condition
-  transitions `false → true`, and `else` fires only on `true → false`. Ideal for one-shot
-  state transitions (audio triggers, door latches, mode switches).
+The latch of a `when` lives in the prefab. When a pooled object is despawned while the condition is
+true, the `else` arm runs; when it spawns again, the first arm does.
+
+A local name that is given a value in only some of the branches cannot be used after them. The
+compiler says so.
+
+## Functions
 
 ```ult
-if dist < 10:
-    tier = 1
-elif dist < 25:
-    tier = 2
-else:
-    tier = 3
+use h "" UltEventHolder
+var hits = 0
 
-when speed >= 13:
-    horn.Play()
+func hit(damage: float, times = 1):
+    hits += damage * times
+
+func grade(x) -> string:
+    if x < 10:
+        return "low"
+    return "high"
+
+func twice(x: auto) -> auto:
+    return x + x
+
+event h holder:
+    hit(3)
+    hit(3, 2)
+    print(grade(hits) + twice("!"))
 ```
 
-### `while` and `repeat`
-
-```ult
-while n >= 1:
-    n -= 1
-
-repeat i 3:
-    plane.AddForceAtPosition(up, thruster.position + up * i, Acceleration)
-```
-
-Each iteration is a real nested `Invoke()` call on the stack — keep loop counts small and
-provably terminating.
+Parameters without a type are floats. A function cannot call itself. Short functions are copied to
+where they are called; long ones become an event of their own, so the size of the prefab does not
+grow with the number of calls. [Level 3](#optimization) copies long ones too.
 
 ## Expressions
 
-Operator precedence (loosest to tightest):
-1. `||`
-2. `&&`
-3. `== != < > <= >=`
-4. `+ -`
-5. `* / %` (`%` lowers to positive `Mathf.Repeat`)
-6. unary `-` `!`
-7. `.member`, `f(...)`, `as <type>`
+From the loosest to the tightest:
 
-Dynamic vectors can be written either with `vec3(x, y, z)` / `vec2(x, y)` or tuple syntax
-`(x, y, z)` / `(x, y)`. When all components are constant, they fold to a zero-cost vector
-literal; when runtime floats are mixed in, zero constants are omitted and boxed-Y floats are
-reused directly without an extra `Dot` unbox.
+| | |
+|---|---|
+| `a if test else b` | only the chosen side runs |
+| `\|\|`, then `&&` | stop at the first answer |
+| `== != < > <= >=` | |
+| `+ -`, then `* / %` | `%` follows the sign of the divisor: `-1 % 4` is `3` |
+| `-x !x` | |
+| `x.name`, `f(x)`, `list[0]`, `x as Type` | |
 
-Unknown properties on custom components can be annotated inline:
+`/` gives a fraction, also for whole numbers. `div(a, b)` and `rem(a, b)` divide the way C# does.
+`int(x)` rounds down, `trunc(x)` cuts the fraction off.
+
+`(1, 2, 3)` is a vec3 and `(1, 2)` is a vec2. Vectors can be added, subtracted, and multiplied by
+numbers; `quat * vec3` turns a vector.
+
+Texts are joined with `+` or written with holes. After a colon comes a
+[.NET format](https://learn.microsoft.com/dotnet/standard/base-types/custom-numeric-format-strings),
+after a comma the width:
 
 ```ult
-val = myComp.customProp as float
+use h "" UltEventHolder
+var x = 1.25
+
+event h holder:
+    print(f"{x:F1} {x,8} {{braces}} {"big" if x > 1 else "small"}")
 ```
 
-## Built-in functions
+## The game's own methods
 
-- **Scalar:** `abs sign sqrt floor ceil round sin cos tan asin acos atan atan2 pow exp log min
-  max clamp clamp01 lerp lerpu unlerp smoothstep moveto pingpong repeat approx`
-- **Angles (degrees, wrap-aware):** `deltaangle lerpangle movetoangle` (`movetoangle` is
-  automatically lowered to `deltaangle + clamp` because `Mathf.MoveTowardsAngle` is stripped in
-  some IL2CPP builds!)
-- **Vector3:** `vec3 dot cross scale dist mag sqrmag normalize vlerp vlerpu vslerp vmoveto
-  clampmag project onplane reflect angle signedangle vmin vmax`
-- **Vector2:** `vec2 dot2 mag2 dist2 normalize2` (`dot`, `mag`, `dist`, `normalize` auto-select
-  Vector2 overloads when given a `vec2`)
-- **Quaternion:** `euler inverse qslerp qlerp lookrot angleaxis fromto qangle qrotateto`
-- **Engine:** `gravity() dt() fdt() now() rand(a, b)`
-- **Misc:** `name_of(obj) destroy(obj) instantiate(obj) concat(a, b) fmt("{0:F1}", x)`
-- **Constants:** `up down fwd back right left zero one PI DEG2RAD RAD2DEG MAXFLOAT`
+Everything public can be used by its C# name: `body.AddForce(up, Impulse)`, `sound.volume = 0.5`,
+`Physics.gravity`, `Mathf.PerlinNoise(x, y)`, `ForceMode.Impulse`. If only one enum fits, its name can
+be left out.
 
-## How each construct is lowered
+```ult
+use h "" UltEventHolder
+use source "Crate"
 
-- **Float arithmetic:** Boxed in a `Vector3`'s Y component using `Vector3.op_Addition`,
-  `op_Subtraction`, `op_Multiply`, `op_Division`; unboxed with `Vector3.Dot(v, (0,1,0))` only
-  when a real `float` is required.
-- **Comparisons:** `a >= b` lowers to `Mathf.Approximately(a, Mathf.Clamp(b, a, FLOAT_MAX))`.
-- **Negation:** `!x` lowers to `Object.Equals(x, Boolean.Parse("False"))`.
-- **Variables:** `__ultc/var_<name>` Transform (`localPosition.y`); `+=` uses
-  `Transform.Translate` with zero read.
-- **Flags:** `__ultc/flag_<name>` GameObject (`activeInHierarchy` / `SetActive`).
-- **Branches:** `__ultc/if_N` / `when_N` with `LifeCycleEvents` (`_EnableEvent` / `_DisableEvent`).
-  `if` forces `SetActive(false)` before `SetActive(cond)` so true conditions always transition.
-- **Boolean `&&` / `||`:** Converts each runtime bool to `0`/`1` via a generated
-  `LifeCycleEvents` helper object and sums them.
+event h holder:
+    made = instantiate(source, (0, 2, 0), Quaternion.identity)
+    made.GetComponent(Rigidbody).mass = 3
+    made.GetComponentsInChildren(Collider)[0].enabled = false
+    destroy(made, 5)
+```
 
-## Scope rules
+`x as Type` tells the compiler a type it cannot know, for example the result of a `static` method.
 
-- **Runtime locals do not cross block boundaries** (`if`/`elif`/`when`/`while` bodies get their
-  own call list, so `$N` indices cannot cross). Store cross-block values in a `var`/`vec`/`flag`.
-- **Constant locals, `const`, `def`, `use`, `static`** are visible everywhere.
-- `repeat` counters exist only inside their loop body.
+## Functions of the language
 
-## Cost model
-
-| Construct | Runtime cost (approx. calls) |
+| | |
 |---|---|
-| `const`, `def`, constant folding, CSE hit | 0 |
-| read/write `var`, `vec`, `flag`, or `+=` | 1 |
-| float `+ - * /` | 1 (plus 1 to unbox when a `float` is needed) |
-| comparison `>= <= ==` | 2 (`< > !=` add `!`) |
-| `when` | 1 call + 1 generated object |
-| `if` | 2 calls + 1 generated object (+3 calls & 1 object with `else`) |
-| `&&` / `\|\|` (runtime) | ~6 calls + 2 objects + 4 blocks — **prefer nested `if` in hot loops** |
+| Numbers | `abs sign sqrt floor ceil round pow exp log min max clamp clamp01 lerp lerpu unlerp smoothstep moveto pingpong repeat approx int trunc div rem float rand` |
+| Trigonometry (radians) | `sin cos tan asin acos atan atan2` |
+| Angles (degrees) | `deltaangle lerpangle movetoangle` |
+| Vectors | `vec2 vec3 dot cross scale dist mag sqrmag normalize lerp slerp moveto min max clampmag project onplane reflect angle signedangle` |
+| Rotations | `euler angleaxis lookrot fromto inverse slerp qrotateto angle` |
+| Texts | `str fmt concat print name_of` |
+| Objects | `instantiate destroy` |
+| Values | `dt fdt now gravity up down left right fwd back zero one PI DEG2RAD RAD2DEG MAXFLOAT` |
 
-Use `python ultc.py file.ult --stats` to inspect per-block call counts and hotspots.
+`round` rounds halves to the even number, like Unity. `dt` and `fdt` are the lengths of a frame and of a
+physics step, `now` is the time.
+
+## How it works, and what it costs
+
+UltEvents can only call methods. A sum of two numbers is therefore a call of `Vector3.op_Addition`
+with the numbers in `y`; a variable is a generated object that keeps its value in its position, or in
+the delay of a timer that never runs; a branch is an object that is switched on. ultc does this, and leaves out what is not needed: it computes
+constants, does not repeat a call whose result is still valid, and removes code without an effect.
+
+| | Calls |
+|---|---|
+| reading or writing a variable | 1 |
+| `+ - * /` | 1, and 1 more where a real `float` is needed |
+| a comparison | 2 to 3 |
+| `if`, `when` | 1 to 4 |
+| a turn of `repeat` | 1 and its body |
+
+`--stats` shows the real numbers.
+
+### Optimization
+
+`-O` on the command line, or *Optimization* in the Unity window:
+
+| Level | |
+|---|---|
+| 0 | The calls as they are written. For looking for a mistake in the list of calls. |
+| 1 | Computes constants, does not repeat a call whose result is still valid, removes calls without an effect. |
+| 2 | The default. Also looks at the whole script to find the form with the fewest calls. |
+| 3 | Also copies functions and the bodies of loops, as far as the prefab does not grow too much. Helps scripts with loops and functions; the others stay as they are at level 2. |
+
+What level 2 does:
+
+- A number that is mostly used as a real `float` is stored as one, the others stay inside a vector.
+- A value that only one branch needs is computed in that branch.
+- `if x == 1`, `elif x == 2`, ... are tested together, without a branch for "none of these before".
+- `if c: x = f()`, `else: x = 0` sets the 0 first and needs one branch.
+- `if c: door.SetActive(true)`, `else: door.SetActive(false)` needs none.
+- A variable that is only given whole numbers is compared as a whole number.
+- Texts are put together with as few calls as possible.
+
+A script does the same at every level. The exceptions are numbers that are not finite, which come from a
+division by zero or `log(0)`, and mistakes: a call that throws, for example on a missing object, may be made
+later, or not at all if nothing needs its result.
 
 ## Limits
 
-- Both arms of every `if`/`elif`/`else` exist in the prefab (no compile-time dead-branch pruning).
-- Only properties (`get_`/`set_`) and methods are reachable from UltEvents — never C# fields.
-- `__ultc/` is deleted and recreated on every `Apply`; never point hand-authored references inside it.
-- Loop iterations share the real call stack (`Invoke()` recursion); keep loop bounds small.
+- `repeat` and `while` run inside one frame. A `repeat` with a constant count has no limit but time.
+  Any other loop can take about 1500 turns; more of them overflow the stack and **crash the game**. If you
+  are not sure that a loop ends, use `repeat` with a constant count and `break`.
+- There are no lists or classes of your own. Arrays that the game returns can be read and changed, but not
+  kept: a branch that needs one has to ask for it again.
+- What is remembered stays with the object. It is not sent to other players.

@@ -1,35 +1,36 @@
 {
-  "name": "ultc-lang",
-  "displayName": "ultc (UltEvents Language)",
-  "description": "Syntax highlighting, bracket matching, and comment toggling for .ult files compiled by ultc.",
-  "version": "2.1.0",
+  "name": "ultc",
+  "displayName": "ultc",
+  "description": "Scripts for BONELAB that compile to UltEvents: problems, completion and highlighting for .ult, problems for Python, JavaScript, C# and Rust scripts.",
+  "version": "3.1.0",
   "publisher": "AndreikaKopeika",
-  "engines": {
-    "vscode": "^1.75.0"
-  },
-  "categories": [
-    "Programming Languages"
-  ],
+  "license": "MIT",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:python", "onLanguage:javascript", "onLanguage:csharp", "onLanguage:rust"],
   "contributes": {
     "languages": [
-      {
-        "id": "ult",
-        "aliases": [
-          "ultc",
-          "UltEvents"
-        ],
-        "extensions": [
-          ".ult"
-        ],
-        "configuration": "./language-configuration.json"
-      }
+      { "id": "ult", "aliases": ["ultc"], "extensions": [".ult"], "configuration": "./language-configuration.json" }
     ],
     "grammars": [
-      {
-        "language": "ult",
-        "scopeName": "source.ult",
-        "path": "./syntaxes/ult.tmLanguage.json"
+      { "language": "ult", "scopeName": "source.ult", "path": "./syntaxes/ult.tmLanguage.json" }
+    ],
+    "snippets": [
+      { "language": "ult", "path": "./snippets.json" }
+    ],
+    "commands": [
+      { "command": "ultc.writeTypes", "title": "Write type files next to this script", "category": "ultc" }
+    ],
+    "configuration": {
+      "title": "ultc",
+      "properties": {
+        "ultc.path": { "type": "string", "default": "", "description": "Path to ultc.py. Empty: looked for next to the extension, in the workspace and in the folders above the script." },
+        "ultc.python": { "type": "string", "default": "", "description": "The Python program that runs ultc. Empty: python." }
       }
-    ]
+    },
+    "configurationDefaults": {
+      "[ult]": { "editor.tabSize": 4, "editor.insertSpaces": true, "editor.detectIndentation": false }
+    }
   }
 }

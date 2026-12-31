@@ -1,772 +1,458 @@
-// The ultc compiler window: edit-compile-validate-apply without leaving Unity.
-//
-//   Tools / UltEvents / Compiler          (Ctrl+Shift+U re-applies the last plan)
-//
-// Runs ultc.py on a .ult source, shows the compiled graph & cost stats, hands the plan
-// to UltEventCompiler.ApplyPlan, and surfaces any broken PersistentCall bindings right
-// inside the window.
+// Tools > UltEvents > Compiler: compile a script, see its problems and its cost, write it into a prefab.
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using UnityEditor;
+using UnityEditorInternal;
 using UnityEngine;
-using Debug = UnityEngine.Debug;
 
 public class UltcWindow : EditorWindow
 {
-    // ---- persisted settings ---------------------------------------------------------
+    enum View { Source, Calls, Cost }
 
-    const string KeySource = "ultc.source";
-    const string KeyPrefab = "ultc.prefab";
-    const string KeyPython = "ultc.python";
-    const string KeyScript = "ultc.script";
+    [SerializeField] string source = "";
+    [SerializeField] View view;
+    [SerializeField] bool toolsOpen;
+    UltcSettings settings = new UltcSettings();
+    static readonly GUIContent[] LevelNames =
+    {
+        new GUIContent("0: calls as written"), new GUIContent("1: no needless calls"),
+        new GUIContent("2: fewest calls"), new GUIContent("3: bigger prefab for speed"),
+    };
+    UltcBuild.Report report;
+    UltEventCompiler.ApplyResult applied;
+    Task<UltcBuild.Report> running;
+    bool applyWhenDone;
 
-    string sourcePath = "";
-    string prefabPath = "";
-    string pythonPath = "";
-    string scriptPath = "";
-
-    // ---- transient state ------------------------------------------------------------
-
-    enum Tab { Source, Graph, Stats, Log }
-    Tab tab = Tab.Graph;
-
-    string graphText = "";
-    string statsText = "";
-    string logText = "";
-    string sourceText = "";
-    string summary = "";
-    string errorText = "";
-    int errorLine = -1;
-    bool settingsOpen;
-    bool busy;
-    int blocks, calls, objects, bindingsChecked, brokenBindings;
-
-    Vector2 scrollGraph, scrollSource, scrollStats, scrollLog;
-    DateTime sourceStamp;
+    Highlighter code;
+    DateTime stamp;
+    readonly Dictionary<int, int> lineCosts = new Dictionary<int, int>();
+    readonly Dictionary<int, UltcBuild.Problem> lineProblems = new Dictionary<int, UltcBuild.Problem>();
+    readonly List<(int block, int call)> rows = new List<(int, int)>();     // of the Calls view; call -1 is a heading
+    Vector2 scrollSource, scrollCalls, scrollCost, scrollProblems;
+    static GUIStyle mono, gutter, cost;
 
     [MenuItem("Tools/UltEvents/Compiler")]
     public static void Open()
     {
-        var w = GetWindow<UltcWindow>(false, "ultc", true);
-        w.minSize = new Vector2(580, 440);
-        w.Show();
+        var w = GetWindow<UltcWindow>("ultc");
+        w.minSize = new Vector2(420, 300);
+    }
+
+    [MenuItem("Assets/Open in ultc", true)]
+    static bool CanOpenSelected()
+    {
+        return Selection.activeObject != null && UltcBuild.Extensions.Contains(Path.GetExtension(AssetDatabase.GetAssetPath(Selection.activeObject)));
+    }
+
+    [MenuItem("Assets/Open in ultc")]
+    static void OpenSelected()
+    {
+        Open();
+        GetWindow<UltcWindow>().Use(Path.GetFullPath(AssetDatabase.GetAssetPath(Selection.activeObject)));
     }
 
     void OnEnable()
     {
-        sourcePath = EditorPrefs.GetString(KeySource, "");
-        prefabPath = EditorPrefs.GetString(KeyPrefab, "");
-        pythonPath = EditorPrefs.GetString(KeyPython, "");
-        scriptPath = EditorPrefs.GetString(KeyScript, "");
-        if (string.IsNullOrEmpty(pythonPath)) pythonPath = DetectPython();
-        if (string.IsNullOrEmpty(scriptPath)) scriptPath = DetectScript();
-        ReloadSource();
+        if (source == "") source = EditorPrefs.GetString("ultc.source", "");
+        Use(source);
+        EditorApplication.update += Poll;
     }
 
-    void Persist()
+    void OnDisable()
     {
-        EditorPrefs.SetString(KeySource, sourcePath ?? "");
-        EditorPrefs.SetString(KeyPrefab, prefabPath ?? "");
-        EditorPrefs.SetString(KeyPython, pythonPath ?? "");
-        EditorPrefs.SetString(KeyScript, scriptPath ?? "");
+        EditorApplication.update -= Poll;
     }
 
-    // =================================================================================
-    //  Look
-    // =================================================================================
-
-    class Skin
+    void OnFocus()
     {
-        public GUIStyle Header, Title, Subtitle, Pill, Card, CardTitle, Mono, MonoSmall,
-                        Primary, Secondary, Path, Stat, StatLabel, TabOn, TabOff, Error;
-        public Texture2D HeaderBg, CardBg, PillOk, PillErr, PillIdle, PillBusy, Line, TabBg;
+        Reload();
+    }
 
-        public static Color Accent { get { return Hex("4EA1FF"); } }
-        public static Color Ok { get { return Hex("57C97A"); } }
-        public static Color Err { get { return Hex("F0655A"); } }
-        public static Color Warn { get { return Hex("E6B450"); } }
-        public static bool Pro { get { return EditorGUIUtility.isProSkin; } }
+    void Use(string path)
+    {
+        source = path;
+        EditorPrefs.SetString("ultc.source", path);
+        UltcSettings.TryLoad(path, out settings);
+        report = null;
+        applied = null;
+        code = null;
+        Reload();
+        Index();
+        Repaint();
+    }
 
-        public static Color Hex(string h)
+    void Reload()
+    {
+        if (!File.Exists(source)) { code = null; return; }
+        var saved = File.GetLastWriteTimeUtc(source);
+        if (code != null && saved == stamp) return;
+        stamp = saved;
+        code = new Highlighter(File.ReadAllText(source), Path.GetExtension(source));
+    }
+
+    // -- compiling
+
+    void Compile(bool apply)
+    {
+        Reload();
+        settings.Save(source);
+        applyWhenDone = apply;
+        running = UltcBuild.Compile(source, settings);
+    }
+
+    void Poll()
+    {
+        if (running == null || !running.IsCompleted) return;
+        report = running.Result;
+        running = null;
+        applied = report.ok && applyWhenDone ? UltcBuild.Apply(source, report) : null;
+        Index();
+        Repaint();
+    }
+
+    void Index()
+    {
+        lineCosts.Clear();
+        lineProblems.Clear();
+        rows.Clear();
+        if (report == null) return;
+        foreach (var l in report.lines) lineCosts[l.line] = l.calls;
+        foreach (var p in report.diagnostics)
+            if (!lineProblems.TryGetValue(p.line, out var other) || other.severity != "error") lineProblems[p.line] = p;
+        if (!report.ok) return;
+        for (int b = 0; b < report.plan.events.Count; b++)
         {
-            Color c;
-            ColorUtility.TryParseHtmlString("#" + h, out c);
-            return c;
-        }
-
-        static Texture2D Tex(Color c)
-        {
-            var t = new Texture2D(1, 1);
-            t.SetPixel(0, 0, c);
-            t.hideFlags = HideFlags.HideAndDontSave;
-            t.Apply();
-            return t;
-        }
-
-        static Texture2D Gradient(Color a, Color b)
-        {
-            var t = new Texture2D(1, 48);
-            for (int y = 0; y < 48; y++) t.SetPixel(0, y, Color.Lerp(a, b, y / 47f));
-            t.wrapMode = TextureWrapMode.Clamp;
-            t.hideFlags = HideFlags.HideAndDontSave;
-            t.Apply();
-            return t;
-        }
-
-        public Skin()
-        {
-            Color deep = Pro ? Hex("15181D") : Hex("2B3038");
-            Color deep2 = Pro ? Hex("1E2A3A") : Hex("3A4658");
-            HeaderBg = Gradient(deep2, deep);
-            CardBg = Tex(Pro ? Hex("2A2E35") : Hex("D9DCE1"));
-            TabBg = Tex(Pro ? Hex("22262C") : Hex("C8CCD2"));
-            PillOk = Tex(Ok * 0.85f);
-            PillErr = Tex(Err * 0.85f);
-            PillIdle = Tex(Pro ? Hex("4A5058") : Hex("8B9199"));
-            PillBusy = Tex(Warn * 0.85f);
-            Line = Tex(Pro ? new Color(1, 1, 1, 0.07f) : new Color(0, 0, 0, 0.10f));
-
-            Header = new GUIStyle { normal = { background = HeaderBg } };
-            Title = new GUIStyle(EditorStyles.boldLabel)
-            {
-                fontSize = 20, alignment = TextAnchor.MiddleLeft, richText = true,
-                normal = { textColor = Color.white }
-            };
-            Subtitle = new GUIStyle(EditorStyles.label)
-            {
-                fontSize = 11, richText = true, wordWrap = false,
-                normal = { textColor = new Color(1, 1, 1, 0.62f) }
-            };
-            Pill = new GUIStyle(EditorStyles.miniLabel)
-            {
-                alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold,
-                padding = new RectOffset(10, 10, 3, 3), fixedHeight = 20,
-                normal = { textColor = Color.white }
-            };
-            Card = new GUIStyle
-            {
-                normal = { background = CardBg }, padding = new RectOffset(10, 10, 8, 8),
-                margin = new RectOffset(0, 0, 4, 4)
-            };
-            CardTitle = new GUIStyle(EditorStyles.miniBoldLabel)
-            {
-                normal = { textColor = Pro ? Hex("9AA3AE") : Hex("4A525C") }
-            };
-            Mono = new GUIStyle(EditorStyles.label)
-            {
-                font = MonoFont(), fontSize = 12, richText = true, wordWrap = false,
-                padding = new RectOffset(8, 8, 6, 6), alignment = TextAnchor.UpperLeft
-            };
-            MonoSmall = new GUIStyle(Mono) { fontSize = 11 };
-            Primary = new GUIStyle(GUI.skin.button)
-            {
-                fontStyle = FontStyle.Bold, fixedHeight = 30, fontSize = 12
-            };
-            Secondary = new GUIStyle(GUI.skin.button) { fixedHeight = 30 };
-            Path = new GUIStyle(EditorStyles.textField) { fontSize = 11 };
-            Stat = new GUIStyle(EditorStyles.boldLabel)
-            {
-                fontSize = 17, alignment = TextAnchor.MiddleCenter
-            };
-            StatLabel = new GUIStyle(EditorStyles.miniLabel)
-            {
-                alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = Pro ? Hex("8A929C") : Hex("5A626C") }
-            };
-            TabOn = new GUIStyle(EditorStyles.toolbarButton) { fontStyle = FontStyle.Bold };
-            TabOff = new GUIStyle(EditorStyles.toolbarButton);
-            Error = new GUIStyle(EditorStyles.label)
-            {
-                richText = true, wordWrap = true, font = MonoFont(), fontSize = 11,
-                padding = new RectOffset(10, 10, 8, 8)
-            };
-        }
-
-        static Font MonoFont()
-        {
-            Font f = Font.CreateDynamicFontFromOSFont("Consolas", 12);
-            if (f == null) f = Font.CreateDynamicFontFromOSFont("Menlo", 12);
-            if (f == null) f = Font.CreateDynamicFontFromOSFont("Courier New", 12);
-            return f;
+            rows.Add((b, -1));
+            for (int c = 0; c < report.plan.events[b].calls.Count; c++) rows.Add((b, c));
         }
     }
 
-    static Skin skin;
-
-    // =================================================================================
-    //  GUI
-    // =================================================================================
+    // -- drawing
 
     void OnGUI()
     {
-        if (skin == null) skin = new Skin();
-
-        DrawHeader();
-        DrawConfig();
-        DrawActions();
-        if (!string.IsNullOrEmpty(errorText)) DrawError();
-        DrawTabs();
-        DrawBody();
-        DrawFooter();
-        HandleDragAndDrop();
+        if (mono == null) MakeStyles();
+        DrawSettings();
+        DrawProblems();
+        using (new EditorGUILayout.HorizontalScope(EditorStyles.toolbar))
+        {
+            foreach (View v in Enum.GetValues(typeof(View)))
+                if (GUILayout.Toggle(view == v, v.ToString(), EditorStyles.toolbarButton, GUILayout.Width(60))) view = v;
+            GUILayout.FlexibleSpace();
+            GUILayout.Label(Status(), EditorStyles.miniLabel);
+        }
+        if (view == View.Source) DrawSource();
+        else if (view == View.Calls) DrawCalls();
+        else DrawCost();
+        DropFile();
     }
 
-    void DrawHeader()
+    static void MakeStyles()
     {
-        Rect r = GUILayoutUtility.GetRect(0, 54, GUILayout.ExpandWidth(true));
-        if (Event.current.type == EventType.Repaint)
-            GUI.DrawTexture(r, skin.HeaderBg, ScaleMode.StretchToFill);
-
-        var pad = new Rect(r.x + 14, r.y, r.width - 28, r.height);
-        GUI.Label(new Rect(pad.x, pad.y + 5, 260, 26),
-                  "ultc  <color=#4EA1FF>/</color>  UltEvents", skin.Title);
-        GUI.Label(new Rect(pad.x, pad.y + 29, pad.width - 140, 18),
-                  Path.GetFileName(sourcePath ?? "") == ""
-                      ? "no source selected"
-                      : Path.GetFileName(sourcePath) + "  ->  " +
-                        (string.IsNullOrEmpty(prefabPath) ? "scene selection"
-                                                          : Path.GetFileName(prefabPath)),
-                  skin.Subtitle);
-
-        string label;
-        Texture2D bg;
-        if (busy) { label = "COMPILING"; bg = skin.PillBusy; }
-        else if (!string.IsNullOrEmpty(errorText) || brokenBindings > 0) { label = "ERROR"; bg = skin.PillErr; }
-        else if (blocks > 0) { label = "READY"; bg = skin.PillOk; }
-        else { label = "IDLE"; bg = skin.PillIdle; }
-
-        var pill = new Rect(pad.x + pad.width - 96, pad.y + 17, 96, 20);
-        if (Event.current.type == EventType.Repaint)
-            GUI.DrawTexture(pill, bg, ScaleMode.StretchToFill);
-        GUI.Label(pill, label, skin.Pill);
+        var font = Font.CreateDynamicFontFromOSFont(new[] { "Consolas", "Menlo", "DejaVu Sans Mono", "Courier New" }, 12);
+        mono = new GUIStyle(EditorStyles.label) { font = font, fontSize = 12, richText = true, wordWrap = false, padding = new RectOffset(4, 4, 0, 0), alignment = TextAnchor.MiddleLeft };
+        gutter = new GUIStyle(mono) { alignment = TextAnchor.MiddleRight, richText = false };
+        gutter.normal.textColor = Color.gray;
+        cost = new GUIStyle(gutter);
     }
 
-    void DrawConfig()
+    void DrawSettings()
     {
-        EditorGUILayout.BeginVertical(skin.Card);
-
-        EditorGUILayout.BeginHorizontal();
-        GUILayout.Label("Source", skin.CardTitle, GUILayout.Width(52));
-        string newSource = EditorGUILayout.TextField(sourcePath, skin.Path);
-        if (newSource != sourcePath) { sourcePath = newSource; ReloadSource(); Persist(); }
-        if (GUILayout.Button("Browse", EditorStyles.miniButton, GUILayout.Width(58)))
+        using (new EditorGUILayout.HorizontalScope())
         {
-            string p = EditorUtility.OpenFilePanel("ultc source", ProjectRoot(), "ult");
-            if (!string.IsNullOrEmpty(p)) { sourcePath = p; ReloadSource(); Persist(); }
-        }
-        if (GUILayout.Button("New", EditorStyles.miniButton, GUILayout.Width(42)))
-            NewFromTemplate();
-        EditorGUILayout.EndHorizontal();
-
-        EditorGUILayout.BeginHorizontal();
-        GUILayout.Label("Prefab", skin.CardTitle, GUILayout.Width(52));
-        GameObject prefab = string.IsNullOrEmpty(prefabPath)
-            ? null : AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
-        GameObject picked = (GameObject)EditorGUILayout.ObjectField(
-            prefab, typeof(GameObject), false);
-        if (picked != prefab)
-        {
-            prefabPath = picked == null ? "" : AssetDatabase.GetAssetPath(picked);
-            Persist();
-        }
-        GUILayout.Label(string.IsNullOrEmpty(prefabPath)
-                            ? "applies to the selected scene object"
-                            : "applies to the prefab asset",
-                        EditorStyles.miniLabel, GUILayout.Width(200));
-        EditorGUILayout.EndHorizontal();
-
-        settingsOpen = EditorGUILayout.Foldout(settingsOpen, "Tooling", true);
-        if (settingsOpen)
-        {
-            EditorGUI.indentLevel++;
-            string np = EditorGUILayout.TextField("Python", pythonPath);
-            string sp = EditorGUILayout.TextField("ultc.py", scriptPath);
-            if (np != pythonPath || sp != scriptPath)
+            EditorGUILayout.PrefixLabel("Script");
+            string typed = EditorGUILayout.DelayedTextField(source);
+            if (typed != source) Use(typed);
+            if (GUILayout.Button("Browse", GUILayout.Width(60)))
             {
-                pythonPath = np; scriptPath = sp; Persist();
+                string picked = EditorUtility.OpenFilePanelWithFilters("Script", source == "" ? Application.dataPath : Path.GetDirectoryName(source),
+                                                                       new[] { "Scripts", "ult,py,js,cs,rs" });
+                if (picked != "") Use(picked);
             }
-            EditorGUILayout.LabelField(" ", "Ctrl+Shift+U re-applies the last plan",
-                                       EditorStyles.miniLabel);
-            EditorGUI.indentLevel--;
+            if (GUILayout.Button("New", GUILayout.Width(40))) New();
         }
-        EditorGUILayout.EndVertical();
-    }
 
-    void DrawActions()
-    {
-        EditorGUILayout.BeginHorizontal();
-        bool can = File.Exists(sourcePath ?? "") && File.Exists(scriptPath ?? "");
-
-        GUI.backgroundColor = can ? Skin.Accent : Color.gray;
-        EditorGUI.BeginDisabledGroup(!can || busy);
-        if (GUILayout.Button("Compile & Apply", skin.Primary)) Run(true);
-        EditorGUI.EndDisabledGroup();
-        GUI.backgroundColor = Color.white;
-
-        EditorGUI.BeginDisabledGroup(!can || busy);
-        if (GUILayout.Button("Compile", skin.Secondary, GUILayout.Width(84))) Run(false);
-        EditorGUI.EndDisabledGroup();
-
-        EditorGUI.BeginDisabledGroup(!File.Exists(PlanPath()));
-        if (GUILayout.Button("Apply plan", skin.Secondary, GUILayout.Width(84)))
-            ApplyAndReport(PlanPath());
-        EditorGUI.EndDisabledGroup();
-
-        EditorGUI.BeginDisabledGroup(!File.Exists(sourcePath ?? ""));
-        if (GUILayout.Button("Edit", skin.Secondary, GUILayout.Width(52)))
-            OpenSource(-1);
-        EditorGUI.EndDisabledGroup();
-        EditorGUILayout.EndHorizontal();
-    }
-
-    void DrawError()
-    {
-        Rect r = GUILayoutUtility.GetRect(0, 0, GUILayout.ExpandWidth(true));
-        EditorGUILayout.BeginVertical();
-        Color old = GUI.backgroundColor;
-        GUI.backgroundColor = Skin.Err;
-        EditorGUILayout.BeginVertical(skin.Card);
-        GUI.backgroundColor = old;
-        GUILayout.Label("<b>error</b>\n" + Escape(errorText), skin.Error);
-        if (errorLine > 0 && GUILayout.Button("Open at line " + errorLine,
-                                              EditorStyles.miniButton, GUILayout.Width(140)))
-            OpenSource(errorLine);
-        EditorGUILayout.EndVertical();
-        EditorGUILayout.EndVertical();
-        GUI.enabled = true;
-        if (r.height > 0) { }
-    }
-
-    void DrawTabs()
-    {
-        EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
-        foreach (Tab t in new[] { Tab.Graph, Tab.Source, Tab.Stats, Tab.Log })
+        EditorGUI.BeginChangeCheck();
+        var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(settings.prefab);
+        var chosen = (GameObject)EditorGUILayout.ObjectField(
+            new GUIContent("Prefab", "Empty: the prefab named in the script, or else the selected object"), prefab, typeof(GameObject), false);
+        settings.onSave = EditorGUILayout.Toggle(new GUIContent("Compile on save", "Only for scripts inside Assets"), settings.onSave);
+        settings.level = EditorGUILayout.IntPopup(new GUIContent("Optimization", "Every level does the same, with a different number of calls"),
+                                                  settings.level, LevelNames, new[] { 0, 1, 2, 3 });
+        if (EditorGUI.EndChangeCheck())
         {
-            bool on = tab == t;
-            if (on) GUI.backgroundColor = Skin.Accent * 0.8f;
-            if (GUILayout.Toggle(on, t.ToString(), on ? skin.TabOn : skin.TabOff,
-                                 GUILayout.Width(76)) != on)
-                tab = t;
-            GUI.backgroundColor = Color.white;
+            settings.prefab = chosen == null ? "" : AssetDatabase.GetAssetPath(chosen);
+            settings.Save(source);
         }
-        GUILayout.FlexibleSpace();
-        if (tab == Tab.Graph && !string.IsNullOrEmpty(graphText)
-            && GUILayout.Button("Copy", EditorStyles.toolbarButton, GUILayout.Width(50)))
-            EditorGUIUtility.systemCopyBuffer = graphText;
-        EditorGUILayout.EndHorizontal();
-    }
+        if (report != null)
+            foreach (var e in report.exposed) DrawExposed(e);
 
-    void DrawBody()
-    {
-        switch (tab)
+        toolsOpen = EditorGUILayout.Foldout(toolsOpen, "Tools", true);
+        if (toolsOpen)
         {
-            case Tab.Graph:
-                scrollGraph = Body(scrollGraph, ColorGraph(graphText),
-                                   "Compile to see the generated call graph.");
-                break;
-            case Tab.Source:
-                scrollSource = Body(scrollSource, ColorSource(sourceText),
-                                    "Pick a .ult file above.");
-                break;
-            case Tab.Stats:
-                scrollStats = Body(scrollStats, ColorGraph(statsText),
-                                   "Compile to see per-block call counts and hotspots.");
-                break;
-            default:
-                scrollLog = Body(scrollLog, Escape(logText), "Nothing logged yet.");
-                break;
+            string python = EditorGUILayout.DelayedTextField("Python", UltcBuild.Python), script = EditorGUILayout.DelayedTextField("ultc.py", UltcBuild.Script);
+            if (python != UltcBuild.Python) UltcBuild.Python = python;
+            if (script != UltcBuild.Script) UltcBuild.Script = script;
+        }
+
+        using (new EditorGUILayout.HorizontalScope())
+        using (new EditorGUI.DisabledScope(code == null || running != null))
+        {
+            if (GUILayout.Button("Compile and apply")) Compile(true);
+            if (GUILayout.Button("Compile", GUILayout.Width(80))) Compile(false);
+            if (GUILayout.Button("Edit", GUILayout.Width(60))) Edit(1);
         }
     }
 
-    Vector2 Body(Vector2 scroll, string text, string empty)
+    void DrawExposed(UltcBuild.Exposed e)
     {
-        scroll = EditorGUILayout.BeginScrollView(scroll, GUILayout.ExpandHeight(true));
-        if (string.IsNullOrEmpty(text))
+        var changed = settings.values.Find(v => v.name == e.name);
+        EditorGUI.BeginChangeCheck();
+        string text = changed == null ? e.text : changed.text;
+        text = e.type == "bool" ? (EditorGUILayout.Toggle(e.name, text.ToLowerInvariant() == "true") ? "true" : "false")
+                                : EditorGUILayout.DelayedTextField(e.name, text);
+        if (!EditorGUI.EndChangeCheck()) return;
+        settings.values.Remove(changed);
+        if (text != e.text) settings.values.Add(new UltcSettings.Value { name = e.name, text = text });
+        settings.Save(source);
+    }
+
+    void DrawProblems()
+    {
+        if (applied != null && !applied.Success) EditorGUILayout.HelpBox(applied.Error, MessageType.Error);
+        if (applied != null && applied.BrokenBindings.Count > 0)
+            EditorGUILayout.HelpBox("Calls that do not bind in this project:\n" + string.Join("\n", applied.BrokenBindings.Take(10)), MessageType.Error);
+        if (report == null || report.diagnostics.Count == 0) return;
+        scrollProblems = EditorGUILayout.BeginScrollView(scrollProblems, GUILayout.Height(Mathf.Min(120, 20 * report.diagnostics.Count + 4)));
+        foreach (var p in report.diagnostics)
         {
-            GUILayout.Space(24);
-            var s = new GUIStyle(EditorStyles.centeredGreyMiniLabel) { fontSize = 12 };
-            GUILayout.Label(empty, s);
-        }
-        else
-        {
-            EditorGUILayout.SelectableLabel(text, skin.Mono,
-                GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true),
-                GUILayout.MinHeight(skin.Mono.CalcHeight(new GUIContent(text), position.width - 30)));
+            var icon = EditorGUIUtility.IconContent(p.severity == "error" ? "console.erroricon.sml" : "console.warnicon.sml").image;
+            if (GUILayout.Button(new GUIContent((p.line > 0 ? p.line + ": " : "") + p.message, icon), EditorStyles.label, GUILayout.Height(18)) && p.line > 0) Edit(p.line);
         }
         EditorGUILayout.EndScrollView();
-        return scroll;
     }
 
-    void DrawFooter()
+    string Status()
     {
-        Rect line = GUILayoutUtility.GetRect(0, 1, GUILayout.ExpandWidth(true));
-        if (Event.current.type == EventType.Repaint)
-            GUI.DrawTexture(line, skin.Line, ScaleMode.StretchToFill);
+        if (running != null) return "compiling...";
+        if (report == null) return "";
+        if (!report.ok) return "not compiled";
+        return report.costs.Count + (report.costs.Count == 1 ? " event, " : " events, ") + report.plan.events.Sum(b => b.calls.Count) + " calls" + (applied != null && applied.Success ? ", applied" : "");
+    }
 
-        EditorGUILayout.BeginHorizontal(GUILayout.Height(38));
-        StatCell(blocks.ToString(), "blocks");
-        StatCell(calls.ToString(), "calls");
-        StatCell(objects.ToString(), "generated");
-        if (bindingsChecked > 0)
-            StatCell(brokenBindings == 0 ? "OK" : brokenBindings.ToString(),
-                     brokenBindings == 0 ? "bindings" : "broken");
-        GUILayout.FlexibleSpace();
-        var s = new GUIStyle(EditorStyles.miniLabel)
+    /// <summary>Draws only the rows that can be seen.</summary>
+    void Rows(ref Vector2 scroll, int count, float width, Action<int, Rect> draw)
+    {
+        float height = mono.lineHeight + 2;
+        var area = GUILayoutUtility.GetRect(0, 100000, 0, 100000);
+        scroll = GUI.BeginScrollView(area, scroll, new Rect(0, 0, width, count * height));
+        int first = Mathf.Max(0, (int)(scroll.y / height)), last = Mathf.Min(count, first + (int)(area.height / height) + 2);
+        for (int n = first; n < last; n++) draw(n, new Rect(0, n * height, Mathf.Max(width, area.width), height));
+        GUI.EndScrollView();
+    }
+
+    void DrawSource()
+    {
+        if (code == null) { EditorGUILayout.HelpBox("Choose a script, or drop one here.", MessageType.Info); return; }
+        int most = lineCosts.Count == 0 ? 1 : lineCosts.Values.Max();
+        Rows(ref scrollSource, code.Count, 100 + code.Widest * 8f, (n, r) =>
         {
-            alignment = TextAnchor.MiddleRight, richText = true
-        };
-        GUILayout.Label(string.IsNullOrEmpty(summary) ? "" : Escape(summary), s,
-                        GUILayout.Height(38));
-        GUILayout.Space(8);
-        EditorGUILayout.EndHorizontal();
+            if (lineProblems.TryGetValue(n + 1, out var p))
+                EditorGUI.DrawRect(r, p.severity == "error" ? new Color(1, 0.2f, 0.2f, 0.2f) : new Color(1, 0.8f, 0.2f, 0.15f));
+            GUI.Label(new Rect(0, r.y, 40, r.height), (n + 1).ToString(), gutter);
+            if (lineCosts.TryGetValue(n + 1, out int calls))
+            {
+                cost.normal.textColor = Color.Lerp(Color.gray, new Color(0.95f, 0.5f, 0.2f), (float)calls / most);
+                GUI.Label(new Rect(40, r.y, 44, r.height), new GUIContent(calls.ToString(), "calls made by this line"), cost);
+            }
+            GUI.Label(new Rect(90, r.y, r.width - 90, r.height), new GUIContent(code[n], p?.message), mono);
+            if (Event.current.type == EventType.MouseDown && Event.current.clickCount == 2 && r.Contains(Event.current.mousePosition))
+            {
+                Edit(n + 1);
+                Event.current.Use();
+            }
+        });
     }
 
-    void StatCell(string value, string label)
+    void DrawCalls()
     {
-        EditorGUILayout.BeginVertical(GUILayout.Width(72), GUILayout.Height(38));
-        GUILayout.Space(2);
-        GUILayout.Label(value, skin.Stat);
-        GUILayout.Label(label, skin.StatLabel);
-        EditorGUILayout.EndVertical();
+        Rows(ref scrollCalls, rows.Count, 1200, (n, r) =>
+        {
+            var (block, call) = rows[n];
+            var b = report.plan.events[block];
+            if (call < 0) { GUI.Label(r, "<b>" + b.target + "  " + Short(b.component) + "." + b.field + "</b>", mono); return; }
+            var c = b.calls[call];
+            GUI.Label(new Rect(0, r.y, 40, r.height), c.line.ToString(), gutter);
+            GUI.Label(new Rect(40, r.y, 44, r.height), "$" + call, gutter);
+            GUI.Label(new Rect(90, r.y, r.width - 90, r.height), Highlighter.Plain(Describe(c)), mono);
+        });
     }
 
-    void HandleDragAndDrop()
+    static string Short(string type)
     {
-        Event e = Event.current;
+        type = type.Split(',')[0];
+        return type.Substring(type.LastIndexOf('.') + 1);
+    }
+
+    static string Describe(UltEventCompiler.Call c)
+    {
+        int dot = c.method.LastIndexOf('.');
+        string owner = string.IsNullOrEmpty(c.target) ? Short(c.method.Substring(0, Mathf.Max(0, dot))) : c.target;
+        return owner + "." + c.method.Substring(dot + 1) + "(" + string.Join(", ", c.args.Select(Describe)) + ")";
+    }
+
+    static string Describe(UltEventCompiler.Arg a)
+    {
+        switch (a.t)
+        {
+            case 0: return "null";
+            case 1: return a.i != 0 ? "true" : "false";
+            case 2: return "\"" + a.str + "\"";
+            case 3: case 4: return a.i.ToString();
+            case 5: return a.x.ToString("G");
+            case 6: return "(" + a.x + ", " + a.y + ")";
+            case 7: return "(" + a.x + ", " + a.y + ", " + a.z + ")";
+            case 13: return string.IsNullOrEmpty(a.target) ? "null" : a.target;
+            case 14: return "param" + a.i;
+            case 15: return "$" + a.i;
+            default: return "(" + a.x + ", " + a.y + ", " + a.z + ", " + a.w + ")";
+        }
+    }
+
+    void DrawCost()
+    {
+        if (report == null || !report.ok) return;
+        EditorGUILayout.LabelField("Every call costs about the same. \"At most\" takes every branch once; + marks a loop.", EditorStyles.miniLabel);
+        Rows(ref scrollCost, report.costs.Count, 400, (n, r) =>
+        {
+            var c = report.costs[n];
+            GUI.Label(new Rect(0, r.y, 60, r.height), c.always.ToString(), gutter);
+            GUI.Label(new Rect(60, r.y, 70, r.height), c.most + (c.loops ? "+" : " "), gutter);
+            GUI.Label(new Rect(140, r.y, r.width - 140, r.height), c.target + "  " + c.@event, mono);
+        });
+    }
+
+    // -- files
+
+    void DropFile()
+    {
+        var e = Event.current;
         if (e.type != EventType.DragUpdated && e.type != EventType.DragPerform) return;
-        bool ult = DragAndDrop.paths != null && DragAndDrop.paths.Length > 0
-                   && DragAndDrop.paths[0].EndsWith(".ult");
-        DragAndDrop.visualMode = ult ? DragAndDropVisualMode.Copy
-                                     : DragAndDropVisualMode.Rejected;
-        if (e.type == EventType.DragPerform && ult)
+        string path = DragAndDrop.paths.FirstOrDefault(p => UltcBuild.Extensions.Contains(Path.GetExtension(p)));
+        if (path == null) return;
+        DragAndDrop.visualMode = DragAndDropVisualMode.Link;
+        if (e.type == EventType.DragPerform)
         {
             DragAndDrop.AcceptDrag();
-            sourcePath = Path.GetFullPath(DragAndDrop.paths[0]);
-            ReloadSource();
-            Persist();
-            e.Use();
+            Use(Path.GetFullPath(path));
         }
+        e.Use();
     }
 
-    // =================================================================================
-    //  Running the compiler
-    // =================================================================================
-
-    string PlanPath()
+    void Edit(int line)
     {
-        if (string.IsNullOrEmpty(sourcePath)) return "";
-        return Path.ChangeExtension(sourcePath, ".json");
+        InternalEditorUtility.OpenFileAtLineExternal(source, line);
     }
 
-    void Run(bool apply)
+    void New()
     {
-        ReloadSource();
-        errorText = ""; errorLine = -1; summary = ""; graphText = ""; statsText = "";
-        blocks = calls = objects = bindingsChecked = brokenBindings = 0;
-        busy = true;
-        Repaint();
-
-        string stdout, stderr;
-        int code;
-        try
-        {
-            var args = new StringBuilder();
-            args.Append('"').Append(scriptPath).Append('"');
-            args.Append(" \"").Append(sourcePath).Append('"');
-            args.Append(" -o \"").Append(PlanPath()).Append('"');
-            args.Append(" --warnings");
-            if (!string.IsNullOrEmpty(prefabPath))
-                args.Append(" -p \"").Append(prefabPath).Append('"');
-            code = Exec(pythonPath, args.ToString(), out stdout, out stderr);
-        }
-        catch (Exception e)
-        {
-            busy = false;
-            errorText = "could not start python (" + pythonPath + "): " + e.Message;
-            logText = errorText;
-            tab = Tab.Log;
-            return;
-        }
-        busy = false;
-        logText = (stdout ?? "") + (string.IsNullOrEmpty(stderr) ? "" : "\n" + stderr);
-
-        if (code != 0)
-        {
-            errorText = string.IsNullOrEmpty(stderr) ? stdout : stderr;
-            var m = Regex.Match(errorText ?? "", @"line (\d+)");
-            if (m.Success) int.TryParse(m.Groups[1].Value, out errorLine);
-            tab = Tab.Log;
-            Repaint();
-            return;
-        }
-
-        graphText = stdout ?? "";
-        ParseSummary(graphText);
-
-        // Fetch cost breakdown for the Stats tab (fast, write-nothing --check --stats)
-        try
-        {
-            string sOut, sErr;
-            var sArgs = string.Format("\"{0}\" \"{1}\" --check --stats", scriptPath, sourcePath);
-            if (Exec(pythonPath, sArgs, out sOut, out sErr) == 0)
-                statsText = sOut ?? "";
-        }
-        catch { }
-
-        tab = Tab.Graph;
-
-        if (apply)
-        {
-            if (File.Exists(PlanPath()))
-            {
-                AssetDatabase.Refresh();
-                ApplyAndReport(PlanPath());
-            }
-            else
-            {
-                errorText = "the compiler reported success but wrote no plan at " + PlanPath();
-            }
-        }
-        else if (File.Exists(PlanPath()))
-        {
-            UltEventCompiler.SetLastPlan(PlanPath());
-        }
-        Repaint();
+        string path = EditorUtility.SaveFilePanel("New script", Application.dataPath, "script", "ult");
+        if (path == "") return;
+        File.WriteAllText(path, "use body \"\" Rigidbody\n\nvar speed\n\nevent body fixed:\n    speed = body.velocity.magnitude\n    when speed >= 5:\n        print(\"fast\")\n");
+        AssetDatabase.Refresh();
+        Use(path);
     }
 
-    void ApplyAndReport(string planPath)
-    {
-        var res = UltEventCompiler.ApplyPlan(planPath, throwOnError: false, validateBindings: true);
-        bindingsChecked = res.BindingsChecked;
-        brokenBindings = res.BrokenBindings.Count;
-        if (!res.Success)
-        {
-            errorText = res.Error;
-            tab = Tab.Log;
-            logText += "\n[apply error] " + res.Error;
-        }
-        else if (res.BrokenBindings.Count > 0)
-        {
-            errorText = string.Format("{0} broken PersistentCall binding(s):\n  - {1}",
-                                      res.BrokenBindings.Count,
-                                      string.Join("\n  - ", res.BrokenBindings.ToArray()));
-            logText += "\n[binding check] " + errorText;
-        }
-    }
+    // -- colours
 
-    void ParseSummary(string text)
+    /// <summary>The lines of a script; a line is coloured when it is drawn for the first time.</summary>
+    class Highlighter
     {
-        var m = Regex.Match(text ?? "",
-            @"ultc [\d.]+: (\d+) block\(s\), (\d+) call\(s\), (\d+) generated");
-        if (!m.Success) return;
-        int.TryParse(m.Groups[1].Value, out blocks);
-        int.TryParse(m.Groups[2].Value, out calls);
-        int.TryParse(m.Groups[3].Value, out objects);
-        summary = m.Value;
-    }
-
-    static int Exec(string exe, string args, out string stdout, out string stderr)
-    {
-        var psi = new ProcessStartInfo(exe, args)
+        static readonly Dictionary<string, string> words = new Dictionary<string, string>
         {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-            UseShellExecute = false,
-            CreateNoWindow = true,
+            [".ult"] = "use prefab static const expose var vec flag def func event timer if elif else when while repeat after return break continue pass call as typeof true false null",
+            [".py"] = "and as break case continue def elif else False for from global if import in is lambda match None not or pass return True while with",
+            [".js"] = "break case const continue default do else false for function if import let new null of return switch true undefined var while",
+            [".cs"] = "as bool break case class const continue default do else false float for if int is namespace new null private public readonly return static string struct switch true typeof using var void while",
+            [".rs"] = "as bool break const continue else f32 false fn for i32 if impl in let loop match mut pub return self struct true use while None Some",
         };
-        psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
-        using (var p = Process.Start(psi))
-        {
-            stdout = p.StandardOutput.ReadToEnd();
-            stderr = p.StandardError.ReadToEnd();
-            p.WaitForExit(30000);
-            return p.HasExited ? p.ExitCode : -1;
-        }
-    }
 
-    // =================================================================================
-    //  Files
-    // =================================================================================
+        static readonly Regex tag = new Regex("<(?=/?(b|i|color|size|material|quad)\\b)");
+        const string Rest = "(?<number>\\b\\d[\\w.]*)|(?<name>[A-Za-z_]\\w*)(?<call>\\s*\\()?";
+        readonly string[] lines, coloured;
+        readonly bool[] inComment;
+        readonly HashSet<string> keywords;
+        readonly Regex token;
+        readonly bool curly;
+        public readonly int Widest;
 
-    void ReloadSource()
-    {
-        if (!File.Exists(sourcePath ?? "")) { sourceText = ""; return; }
-        try
+        public Highlighter(string text, string extension)
         {
-            var stamp = File.GetLastWriteTimeUtc(sourcePath);
-            if (stamp != sourceStamp || string.IsNullOrEmpty(sourceText))
+            lines = text.Replace("\r", "").Replace("\t", "    ").Split('\n');
+            coloured = new string[lines.Length];
+            inComment = new bool[lines.Length];
+            Widest = Mathf.Min(1000, lines.Max(l => l.Length));
+            if (!words.ContainsKey(extension)) extension = ".ult";
+            keywords = new HashSet<string>(words[extension].Split(' '));
+            curly = extension != ".ult" && extension != ".py";
+            token = new Regex((curly ? "(?<comment>//.*|/\\*.*?(\\*/|$))|(?<text>\"(?:[^\"\\\\]|\\\\.)*\"?|'(?:[^'\\\\]|\\\\.)+'|`[^`]*`?)|"
+                                     : "(?<comment>#.*)|(?<text>\"\"\".*?(\"\"\"|$)|\"(?:[^\"\\\\]|\\\\.)*\"?|'(?:[^'\\\\]|\\\\.)*'?)|") + Rest);
+            string open = curly ? "/*" : extension == ".py" ? "\"\"\"" : null, close = curly ? "*/" : open;
+            if (open == null) return;
+            bool inside = false;
+            for (int n = 0; n < lines.Length; n++)
             {
-                sourceText = File.ReadAllText(sourcePath);
-                sourceStamp = stamp;
+                inComment[n] = inside;
+                for (int at = 0; (at = lines[n].IndexOf(inside ? close : open, at, StringComparison.Ordinal)) >= 0; at += 2) inside = !inside;
             }
         }
-        catch (Exception e) { sourceText = "cannot read: " + e.Message; }
-    }
 
-    void OpenSource(int line)
-    {
-        if (!File.Exists(sourcePath ?? "")) return;
-        string rel = ToProjectRelative(sourcePath);
-        if (rel != null)
+        public int Count { get { return lines.Length; } }
+
+        public string this[int n] { get { return coloured[n] ?? (coloured[n] = inComment[n] ? Colour(lines[n], "comment") : Line(lines[n])); } }
+
+        string Line(string line)
         {
-            var asset = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(rel);
-            if (asset != null)
+            var made = new StringBuilder();
+            int at = 0;
+            foreach (Match m in token.Matches(line))
             {
-                AssetDatabase.OpenAsset(asset, Mathf.Max(1, line));
-                return;
+                made.Append(Plain(line.Substring(at, m.Index - at)));
+                at = m.Index + m.Length;
+                string kind = m.Groups["comment"].Success ? "comment" : m.Groups["text"].Success ? "text" : m.Groups["number"].Success ? "number" : null;
+                if (kind != null) { made.Append(Colour(m.Value, kind)); continue; }
+                string name = m.Groups["name"].Value;
+                kind = keywords.Contains(name) ? "keyword" : char.IsUpper(name[0]) && !m.Groups["call"].Success ? "type" : m.Groups["call"].Success ? "call" : null;
+                made.Append(kind == null ? name : Colour(name, kind)).Append(m.Groups["call"].Value);
             }
+            return made.Append(Plain(line.Substring(at))).ToString();
         }
-        Process.Start(new ProcessStartInfo(sourcePath) { UseShellExecute = true });
-    }
 
-    void NewFromTemplate()
-    {
-        string p = EditorUtility.SaveFilePanel("New ultc source", ProjectRoot(),
-                                               "logic.ult", "ult");
-        if (string.IsNullOrEmpty(p)) return;
-        File.WriteAllText(p,
-            "# ultc logic file — see docs/language.md\n\n" +
-            "use body \"\"          UnityEngine.Rigidbody\n" +
-            "use tf   \"\"          UnityEngine.Transform\n\n" +
-            "var speed = 0\n\n" +
-            "event body fixed:\n" +
-            "    speed = body.velocity.magnitude\n" +
-            "    when speed >= 5:\n" +
-            "        tf.localScale = one * 1.2\n" +
-            "    else:\n" +
-            "        tf.localScale = one\n");
-        sourcePath = p;
-        ReloadSource();
-        Persist();
-    }
-
-    static string ProjectRoot()
-    {
-        return Directory.GetParent(Application.dataPath).FullName;
-    }
-
-    static string ToProjectRelative(string full)
-    {
-        string root = ProjectRoot().Replace('\\', '/');
-        string f = Path.GetFullPath(full).Replace('\\', '/');
-        return f.StartsWith(root + "/") ? f.Substring(root.Length + 1) : null;
-    }
-
-    static string DetectScript()
-    {
-        foreach (string guess in new[] { "ultc.py", "Assets/Editor/ultc/ultc.py",
-                                         "Assets/ultc/ultc.py", "Tools/ultc.py" })
+        static string Colour(string s, string kind)
         {
-            string p = Path.Combine(ProjectRoot(), guess);
-            if (File.Exists(p)) return p;
-        }
-        string[] hits = Directory.GetFiles(ProjectRoot(), "ultc.py",
-                                           SearchOption.AllDirectories);
-        return hits.Length > 0 ? hits[0] : "";
-    }
-
-    static string DetectPython()
-    {
-        foreach (string exe in new[] { "python", "python3", "py" })
-        {
-            try
+            bool dark = EditorGUIUtility.isProSkin;
+            string hex;
+            switch (kind)
             {
-                string o, e;
-                if (Exec(exe, "--version", out o, out e) == 0) return exe;
+                case "comment": hex = dark ? "6A9955" : "3B7A2A"; break;
+                case "text": hex = dark ? "CE9178" : "A31515"; break;
+                case "number": hex = dark ? "B5CEA8" : "09704D"; break;
+                case "keyword": hex = dark ? "569CD6" : "0000C8"; break;
+                case "type": hex = dark ? "4EC9B0" : "267F99"; break;
+                default: hex = dark ? "DCDCAA" : "795E26"; break;
             }
-            catch { }
+            return "<color=#" + hex + ">" + Plain(s) + "</color>";
         }
-        return "python";
-    }
 
-    // =================================================================================
-    //  Syntax colouring
-    // =================================================================================
-
-    static string Escape(string s)
-    {
-        return string.IsNullOrEmpty(s) ? "" : s.Replace("<", "<\u200b");
-    }
-
-    static readonly string[] Keywords =
-    {
-        "use", "const", "var", "vec", "flag", "def", "static", "event", "timer",
-        "if", "elif", "when", "else", "while", "repeat", "call", "as", "true", "false",
-        "param0", "param1", "param2", "param3", "vec3", "vec2"
-    };
-
-    static string ColorSource(string src)
-    {
-        if (string.IsNullOrEmpty(src)) return "";
-        var sb = new StringBuilder();
-        foreach (string raw in src.Replace("\r", "").Split('\n'))
+        /// <summary>Text that contains tags would be taken for formatting.</summary>
+        public static string Plain(string s)
         {
-            string line = Escape(raw);
-            int hash = FindCommentIndex(line);
-            string code = hash >= 0 ? line.Substring(0, hash) : line;
-            string comment = hash >= 0 ? line.Substring(hash) : "";
-
-            code = Regex.Replace(code, "\"(?:[^\"\\\\]|\\\\.)*\"", m => Wrap(m.Value, "CE9178"));
-            code = Regex.Replace(code, @"(?<![\w.])\d+(\.\d+)?", m => Wrap(m.Value, "B5CEA8"));
-            foreach (string k in Keywords)
-                code = Regex.Replace(code, @"(?<![\w.])" + k + @"(?![\w])",
-                                     Wrap(k, "569CD6"));
-            sb.Append(code);
-            if (comment.Length > 0) sb.Append(Wrap(comment, "6A9955"));
-            sb.Append('\n');
+            return s.IndexOf('<') < 0 ? s : tag.Replace(s, "<\u200b");
         }
-        return sb.ToString();
-    }
-
-    static int FindCommentIndex(string line)
-    {
-        bool inStr = false, esc = false;
-        for (int i = 0; i < line.Length; i++)
-        {
-            char c = line[i];
-            if (esc) { esc = false; continue; }
-            if (c == '\\' && inStr) { esc = true; continue; }
-            if (c == '"') { inStr = !inStr; continue; }
-            if (c == '#' && !inStr) return i;
-        }
-        return -1;
-    }
-
-    static string ColorGraph(string graph)
-    {
-        if (string.IsNullOrEmpty(graph)) return "";
-        var sb = new StringBuilder();
-        foreach (string raw in graph.Replace("\r", "").Split('\n'))
-        {
-            string line = Escape(raw);
-            if (line.StartsWith("==="))
-                sb.Append(Wrap(line, "4EA1FF", true));
-            else if (line.StartsWith("---") || line.StartsWith("    "))
-                sb.Append(Wrap(line, "C08CE0"));
-            else if (line.StartsWith("ultc "))
-                sb.Append(Wrap(line, "57C97A", true));
-            else
-            {
-                string s = Regex.Replace(line, @"\$\d+", m => Wrap(m.Value, "E6B450"));
-                s = Regex.Replace(s, "'[^']*'", m => Wrap(m.Value, "CE9178"));
-                sb.Append(s);
-            }
-            sb.Append('\n');
-        }
-        return sb.ToString();
-    }
-
-    static string Wrap(string s, string hex) { return Wrap(s, hex, false); }
-
-    static string Wrap(string s, string hex, bool bold)
-    {
-        string body = bold ? "<b>" + s + "</b>" : s;
-        return "<color=#" + hex + ">" + body + "</color>";
     }
 }

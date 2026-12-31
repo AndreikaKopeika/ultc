@@ -21,18 +21,27 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Run unit & integration test suite
-        run: python -m unittest discover -s tests -v
+      - name: Tests
+        run: python -m unittest discover -s tests
 
-      - name: Run ultsim built-in behaviour suite
-        run: python ultsim.py --selftest
+      - name: Random programs
+        run: python tests/test_random.py 2000 1000
 
-      - name: Compile all examples strictly
+      - name: Optimization levels
+        shell: python
+        run: |
+          import subprocess, sys
+          sys.exit(any([subprocess.run([sys.executable, "tests/test_random.py", "500", "9000", "ult", level]).returncode for level in "013"]))
+
+      - name: Examples have no warnings
         shell: python
         run: |
           import glob, subprocess, sys
-          for path in sorted(glob.glob("examples/*.ult")):
-              print(f"Checking {path}...")
-              r = subprocess.run([sys.executable, "ultc.py", path, "--check", "--stats", "--strict"])
-              if r.returncode != 0:
-                  sys.exit(r.returncode)
+          paths = [p for p in sorted(glob.glob("examples/**/*", recursive=True)) if p.endswith((".ult", ".py", ".js", ".cs", ".rs"))]
+          sys.exit(any([subprocess.run([sys.executable, "ultc.py", p, "--check", "--strict"]).returncode for p in paths]))
+
+      - name: VS Code completion
+        run: node tests/test_vscode.js
+
+      - name: Scripts are valid Python, JavaScript and Rust
+        run: python tests/real_languages.py

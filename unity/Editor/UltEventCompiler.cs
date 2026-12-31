@@ -1,355 +1,186 @@
-// Applies a build plan produced by ultc.py to a prefab's UltEvents and validates bindings.
+// Writes a plan compiled by ultc into a prefab or a scene object.
 //
-// Put this in Assets/Editor/. Then:
-//     python ultc.py flight.ult -p Assets/Plane.prefab
-//     Unity  ->  Tools / UltEvents / Apply Plan...
-//
-// Automated builders should call:
-//     var res = UltEventCompiler.ApplyPlan(planPath, throwOnError: true, validateBindings: true);
-//
-// The plan carries GameObject paths and component type names, never file GUIDs, so a
-// recompile after moving objects around is just a re-run. Every event field named by the
-// plan is CLEARED before writing - appending is what leaves four identical SetActive
-// calls in a shipped prefab.
+// From a build script:
+//     UltEventCompiler.ApplyPlan("Assets/Plane.json", throwOnError: true);
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using UnityEditor;
+using UnityEditor.Callbacks;
 using UnityEngine;
 
 public static class UltEventCompiler
 {
-    const string PrefKey = "UltEventCompiler.LastPlan";
+    /// <summary>Child of the prefab root that holds everything ultc generates. Rebuilt on every apply.</summary>
     public const string GenRoot = "__ultc";
+    const string LastPlanKey = "UltEventCompiler.LastPlan";
 
     public sealed class ApplyResult
     {
         public bool Success;
         public string Error = "";
-        public int Blocks;
-        public int Calls;
-        public int GeneratedObjects;
-        public int BindingsChecked;
+        public int Blocks, Calls, GeneratedObjects, BindingsChecked;
         public readonly List<string> BrokenBindings = new List<string>();
     }
 
-    // ---- plan schema, mirroring ultc.py's JSON -------------------------------------
-    // JsonUtility assigns these by reflection, so the compiler cannot see the writes.
-#pragma warning disable 0649
-
-    [Serializable] class Plan
+#pragma warning disable 0649    // assigned by JsonUtility
+    [Serializable]
+    public class Plan
     {
-        public string version;
-        public string prefab;
+        public string version, prefab;
         public List<Target> targets = new List<Target>();
         public List<GenObject> objects = new List<GenObject>();
+        public List<State> states = new List<State>();
         public List<EventBlock> events = new List<EventBlock>();
     }
 
-    // A GameObject the compiler needs for state, a branch latch or a loop holder.
-    [Serializable] class GenObject
+    [Serializable]
+    public class Target
     {
         public string name;
-        public string path;         // always "__ultc/<name>"
-        public string component;    // component to add, or ""
+        public string path;         // "" is the root
+        public string component;    // "" is the GameObject
+    }
+
+    [Serializable]
+    public class GenObject
+    {
+        public string name, path, component;
         public bool active;
-        public float x, y, z;       // initial localPosition (float and vec variables)
-        public float delay;         // DelayedUltEventHolder._Delay
+        public float x, y, z;       // localPosition
+        public float rx, ry, rz;    // localEulerAngles
+        public float delay;
+        public bool named;          // the object's name is a text variable; label is its value
+        public string label;
+        public string value;        // target stored in an object variable
     }
 
-    [Serializable] class Target
+    [Serializable]
+    public class State
     {
-        public string name;
-        public string path;         // "" = the prefab root
-        public string component;    // "" = the GameObject itself
+        public string name, type, target;
     }
 
-    [Serializable] class EventBlock
+    [Serializable]
+    public class EventBlock
     {
-        public string target;       // target name that owns the event component
-        public string component;    // e.g. UltEvents.UpdateEvents
-        public string field;        // e.g. _FixedUpdateEvent
+        public string target, component, field;
         public List<Call> calls = new List<Call>();
     }
 
-    [Serializable] class Call
+    [Serializable]
+    public class Call
     {
-        public string target;       // target name, or empty for a static call
-        public string method;       // plain name, or "<AssemblyQualifiedType>.Method"
+        public string target;       // empty for a static method
+        public string method;       // "Name", or "<assembly-qualified type>.Name"
+        public int line;
         public List<Arg> args = new List<Arg>();
     }
 
-    [Serializable] class Arg
+    [Serializable]
+    public class Arg
     {
         public int t;               // PersistentArgumentType
-        public int i;               // bool/int/enum value, or the referenced call index
+        public int i;
         public float x, y, z, w;
-        public string s;            // assembly-qualified type for enum / return-value
-        public string str;          // string literal
-        public string target;       // target name for an object argument
+        public string s;            // type name
+        public string str;
+        public string target;
     }
 
+    [Serializable]
+    class Written
+    {
+        public List<string> ultc = new List<string>();
+    }
 #pragma warning restore 0649
 
-    // ---- menu ----------------------------------------------------------------------
-
-    public static void SetLastPlan(string planPath)
-    {
-        if (!string.IsNullOrEmpty(planPath))
-            EditorPrefs.SetString(PrefKey, planPath);
-    }
+    // -- menu
 
     [MenuItem("Tools/UltEvents/Apply Plan...")]
     public static void ApplyPlanDialog()
     {
-        string start = EditorPrefs.GetString(PrefKey, Application.dataPath);
-        string path = EditorUtility.OpenFilePanel("UltEvents build plan",
-            Directory.Exists(start) ? start : Path.GetDirectoryName(start), "json");
-        if (string.IsNullOrEmpty(path)) return;
-        SetLastPlan(path);
-        ApplyPlan(path, throwOnError: false, validateBindings: true);
+        string last = EditorPrefs.GetString(LastPlanKey, Application.dataPath);
+        string path = EditorUtility.OpenFilePanel("ultc plan", Path.GetDirectoryName(last), "json");
+        if (!string.IsNullOrEmpty(path)) ApplyPlan(path);
     }
 
     [MenuItem("Tools/UltEvents/Re-apply Last Plan %#u")]
     public static void ReapplyLast()
     {
-        string path = EditorPrefs.GetString(PrefKey, "");
-        if (string.IsNullOrEmpty(path) || !File.Exists(path))
-        {
-            Debug.LogError("[ultc] no remembered plan - use Apply Plan... first");
-            return;
-        }
-        ApplyPlan(path, throwOnError: false, validateBindings: true);
+        string path = EditorPrefs.GetString(LastPlanKey, "");
+        if (File.Exists(path)) ApplyPlan(path);
+        else Debug.LogError("[ultc] no plan has been applied yet");
     }
 
     [MenuItem("Tools/UltEvents/Validate Selected Bindings")]
-    public static void ValidateSelectedMenu()
+    public static void ValidateSelected()
     {
         var go = Selection.activeGameObject;
-        if (go == null)
-        {
-            Debug.LogError("[ultc] select a prefab asset or scene GameObject first");
-            return;
-        }
-        int total;
-        var broken = ValidateBindings(go, out total);
-        if (broken.Count == 0)
-        {
-            Debug.Log(string.Format("[ultc] '{0}': {1} persistent call(s) validated, 0 broken",
-                                    go.name, total));
-        }
-        else
-        {
-            Debug.LogError(string.Format("[ultc] '{0}': {1}/{2} broken persistent call(s):\n  - {3}",
-                                         go.name, broken.Count, total,
-                                         string.Join("\n  - ", broken.ToArray())));
-        }
+        if (go == null) { Debug.LogError("[ultc] select a prefab or an object first"); return; }
+        var broken = ValidateBindings(go, out int total);
+        if (broken.Count == 0) Debug.Log("[ultc] " + go.name + ": all " + total + " calls bind", go);
+        else Debug.LogError("[ultc] " + go.name + ": " + broken.Count + " of " + total + " calls do not bind\n" + string.Join("\n", broken), go);
     }
 
-    // ---- applying ------------------------------------------------------------------
+    // -- applying
 
-    /// <summary>Backwards-compatible entry point (logs errors instead of throwing).</summary>
+    public static void SetLastPlan(string planPath)
+    {
+        if (!string.IsNullOrEmpty(planPath)) EditorPrefs.SetString(LastPlanKey, planPath);
+    }
+
     public static void Apply(string planPath)
     {
-        ApplyPlan(planPath, throwOnError: false, validateBindings: true);
+        ApplyPlan(planPath);
     }
 
-    /// <summary>
-    /// Apply a compiled ultc JSON plan and optionally verify every PersistentCall binding.
-    /// Pass throwOnError: true from automated builders so missing -p or broken paths fail loudly.
-    /// </summary>
-    public static ApplyResult ApplyPlan(string planPath, bool throwOnError = false,
-                                        bool validateBindings = true)
+    public static ApplyResult ApplyPlan(string planPath, bool throwOnError = false, bool validateBindings = true)
+    {
+        try
+        {
+            var plan = JsonUtility.FromJson<Plan>(File.ReadAllText(planPath));
+            SetLastPlan(planPath);
+            return ApplyPlan(plan, throwOnError, validateBindings);
+        }
+        catch (Exception e) when (e is IOException || e is ArgumentException)
+        {
+            return Fail(new ApplyResult(), "cannot read " + planPath + ": " + e.Message, throwOnError);
+        }
+    }
+
+    /// <summary>Applies to the prefab the plan names, or to the selected scene object when it names none.</summary>
+    public static ApplyResult ApplyPlan(Plan plan, bool throwOnError = false, bool validateBindings = true)
     {
         var result = new ApplyResult();
+        if (plan == null || plan.events.Count == 0) return Fail(result, "the plan has no events", throwOnError);
 
-        Plan plan;
-        try
+        if (string.IsNullOrEmpty(plan.prefab))
         {
-            plan = JsonUtility.FromJson<Plan>(File.ReadAllText(planPath));
-        }
-        catch (Exception e)
-        {
-            return Fail(result, "cannot read plan: " + e.Message, throwOnError);
-        }
-        if (plan == null || plan.events.Count == 0)
-            return Fail(result, "plan has no event blocks", throwOnError);
-
-        SetLastPlan(planPath);
-
-        GameObject root;
-        string prefabPath = plan.prefab;
-        bool editingAsset = !string.IsNullOrEmpty(prefabPath);
-        if (editingAsset)
-        {
-            root = PrefabUtility.LoadPrefabContents(prefabPath);
-            if (root == null)
-                return Fail(result, "prefab not found: " + prefabPath, throwOnError);
-        }
-        else
-        {
-            root = Selection.activeGameObject;
-            if (root == null)
-                return Fail(result,
-                    "plan has no prefab path (pass -p Assets/.../My.prefab to ultc.py, "
-                    + "or select the root GameObject in the scene first)",
-                    throwOnError);
-        }
-
-        try
-        {
-            var objects = new Dictionary<string, GameObject>();
-            var refs = new Dictionary<string, UnityEngine.Object>();
-
-            // The generated container is rebuilt from scratch every time. Names carry a
-            // counter, so keeping stale ones would silently accumulate orphans; nothing
-            // hand-authored should ever reference anything inside it.
-            Transform old = root.transform.Find(GenRoot);
-            if (old != null) UnityEngine.Object.DestroyImmediate(old.gameObject);
-
-            if (plan.objects.Count > 0)
-            {
-                var container = new GameObject(GenRoot);
-                container.transform.SetParent(root.transform, false);
-                foreach (var o in plan.objects)
-                {
-                    var go = new GameObject(o.name);
-                    // Deactivate before anything is added: LifeCycleEvents can run in the
-                    // editor, and a component added to a live object would fire its
-                    // _EnableEvent during the build.
-                    go.SetActive(false);
-                    go.transform.SetParent(container.transform, false);
-                    go.transform.localPosition = new Vector3(o.x, o.y, o.z);
-
-                    if (!string.IsNullOrEmpty(o.component))
-                    {
-                        Type ot = FindType(o.component);
-                        if (ot == null)
-                            throw new Exception(string.Format(
-                                "generated object '{0}': unknown component '{1}'",
-                                o.name, o.component));
-                        var added = go.AddComponent(ot);
-                        if (o.delay > 0f)
-                        {
-                            var dso = new SerializedObject(added);
-                            var dp = dso.FindProperty("_Delay");
-                            if (dp != null)
-                            {
-                                dp.floatValue = o.delay;
-                                dso.ApplyModifiedPropertiesWithoutUndo();
-                            }
-                        }
-                    }
-                    if (o.active) go.SetActive(true);
-                    objects[o.name] = go;
-                }
-                result.GeneratedObjects = plan.objects.Count;
-                Debug.Log(string.Format("[ultc] rebuilt {0}/ with {1} generated object(s)",
-                                        GenRoot, plan.objects.Count));
-            }
-
-            foreach (var t in plan.targets)
-            {
-                GameObject go = Resolve(root, t.path);
-                if (go == null)
-                    throw new Exception(string.Format(
-                        "target '{0}': no GameObject at path '{1}'", t.name, t.path));
-                objects[t.name] = go;
-
-                if (string.IsNullOrEmpty(t.component))
-                {
-                    refs[t.name] = go;
-                }
-                else
-                {
-                    Type ct = FindType(t.component);
-                    if (ct == null)
-                        throw new Exception(string.Format(
-                            "target '{0}': unknown component type '{1}'", t.name, t.component));
-                    var c = go.GetComponent(ct);
-                    if (c == null)
-                        throw new Exception(string.Format(
-                            "target '{0}': '{1}' has no {2}", t.name, t.path, t.component));
-                    refs[t.name] = c;
-                }
-            }
-
-            int totalCalls = 0;
-            foreach (var block in plan.events)
-            {
-                GameObject owner;
-                if (!objects.TryGetValue(block.target, out owner))
-                    throw new Exception("event block targets undeclared '" + block.target + "'");
-
-                Type et = FindType(block.component);
-                if (et == null)
-                    throw new Exception("unknown event component '" + block.component + "'");
-
-                var comp = owner.GetComponent(et);
-                if (comp == null)
-                {
-                    comp = owner.AddComponent(et);
-                    Debug.Log(string.Format("[ultc] added {0} to '{1}'",
-                                            block.component, block.target));
-                }
-
-                var so = new SerializedObject(comp);
-                var ev = so.FindProperty(block.field);
-                if (ev == null)
-                    throw new Exception(string.Format("{0} has no field '{1}'",
-                                                      block.component, block.field));
-                var calls = ev.FindPropertyRelative("_PersistentCalls");
-                if (calls == null)
-                    throw new Exception(block.field + " is not an UltEvent");
-
-                calls.ClearArray();
-                for (int n = 0; n < block.calls.Count; n++)
-                    WriteCall(calls, n, block.calls[n], refs);
-
-                so.ApplyModifiedPropertiesWithoutUndo();
-                EditorUtility.SetDirty(comp);
-                totalCalls += block.calls.Count;
-            }
-
-            result.Blocks = plan.events.Count;
-            result.Calls = totalCalls;
-
-            if (validateBindings)
-            {
-                int checkedCount;
-                var broken = ValidateBindings(root, out checkedCount);
-                result.BindingsChecked = checkedCount;
-                result.BrokenBindings.AddRange(broken);
-                if (broken.Count > 0)
-                {
-                    Debug.LogError(string.Format(
-                        "[ultc] WARNING: {0}/{1} broken UltEvent binding(s) detected:\n  - {2}",
-                        broken.Count, checkedCount,
-                        string.Join("\n  - ", broken.ToArray())));
-                }
-                else if (checkedCount > 0)
-                {
-                    Debug.Log(string.Format("[ultc] validated {0} persistent call binding(s): 0 broken",
-                                            checkedCount));
-                }
-            }
-
-            if (editingAsset)
-            {
-                PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
-                Debug.Log(string.Format("[ultc] saved {0} - {1} block(s), {2} call(s)",
-                                        prefabPath, plan.events.Count, totalCalls));
-            }
+            var selected = Selection.activeGameObject;
+            if (selected == null) return Fail(result, "the plan names no prefab, and nothing is selected", throwOnError);
+            if (PrefabUtility.IsPartOfPrefabAsset(selected)) plan.prefab = AssetDatabase.GetAssetPath(selected);
             else
             {
-                Debug.Log(string.Format("[ultc] applied to '{0}' in scene - {1} block(s), "
-                                        + "{2} call(s)", root.name, plan.events.Count, totalCalls));
+                if (!Application.isPlaying) Undo.RegisterFullObjectHierarchyUndo(selected, "Apply ultc plan");
+                try { Write(selected, plan, null, result, validateBindings); }
+                catch (Exception e) { return Fail(result, e.Message, throwOnError); }
+                return Done(result, selected.name, selected);
             }
+        }
 
-            result.Success = true;
-            return result;
+        if (AssetDatabase.LoadAssetAtPath<GameObject>(plan.prefab) == null)
+            return Fail(result, "there is no prefab at " + plan.prefab, throwOnError);
+        var importer = AssetImporter.GetAtPath(plan.prefab);
+        var written = ReadWritten(importer);
+        var root = PrefabUtility.LoadPrefabContents(plan.prefab);
+        try
+        {
+            Write(root, plan, written, result, validateBindings);
+            PrefabUtility.SaveAsPrefabAsset(root, plan.prefab);
         }
         catch (Exception e)
         {
@@ -357,145 +188,320 @@ public static class UltEventCompiler
         }
         finally
         {
-            if (editingAsset) PrefabUtility.UnloadPrefabContents(root);
+            PrefabUtility.UnloadPrefabContents(root);
         }
-    }
-
-    // ---- post-apply binding validation ---------------------------------------------
-
-    /// <summary>
-    /// Walks every UltEventBase field on every MonoBehaviour under `root` (including
-    /// inherited BaseType fields) and verifies PersistentCall.GetMethodSafe() != null.
-    /// </summary>
-    public static List<string> ValidateBindings(GameObject root, out int totalChecked)
-    {
-        totalChecked = 0;
-        var broken = new List<string>();
-        if (root == null) return broken;
-
-        Type ultEventBaseType = FindType("UltEvents.UltEventBase");
-        if (ultEventBaseType == null) return broken;
-
-        const BindingFlags AnyInstance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-        FieldInfo pcField = ultEventBaseType.GetField("_PersistentCalls", AnyInstance);
-        if (pcField == null) return broken;
-
-        foreach (MonoBehaviour mb in root.GetComponentsInChildren<MonoBehaviour>(true))
+        string data = JsonUtility.ToJson(written);
+        if (importer.userData != data)
         {
-            if (mb == null) continue;
-            for (Type cur = mb.GetType(); cur != null && cur != typeof(MonoBehaviour); cur = cur.BaseType)
-            {
-                foreach (FieldInfo fi in cur.GetFields(AnyInstance | BindingFlags.DeclaredOnly))
-                {
-                    if (!ultEventBaseType.IsAssignableFrom(fi.FieldType)) continue;
-                    object evObj = fi.GetValue(mb);
-                    if (evObj == null) continue;
-                    var pcList = pcField.GetValue(evObj) as IList;
-                    if (pcList == null) continue;
-
-                    foreach (object pc in pcList)
-                    {
-                        if (pc == null) continue;
-                        totalChecked++;
-                        Type pcType = pc.GetType();
-                        MethodInfo getSafe = pcType.GetMethod("GetMethodSafe", AnyInstance);
-                        object resolved = getSafe != null ? getSafe.Invoke(pc, null) : null;
-                        if (resolved == null)
-                        {
-                            PropertyInfo mProp = pcType.GetProperty("MethodName", AnyInstance);
-                            PropertyInfo tProp = pcType.GetProperty("Target", AnyInstance);
-                            object tgt = tProp != null ? tProp.GetValue(pc, null) : null;
-                            object meth = mProp != null ? mProp.GetValue(pc, null) : null;
-                            broken.Add(string.Format("{0} ({1}.{2}) -> {3}.{4}",
-                                                     GetRelPath(root.transform, mb.transform),
-                                                     mb.GetType().Name, fi.Name,
-                                                     tgt != null ? tgt.GetType().Name : "static",
-                                                     meth ?? "<empty>"));
-                        }
-                    }
-                }
-            }
+            importer.userData = data;
+            importer.SaveAndReimport();
         }
-        return broken;
+        return Done(result, plan.prefab, AssetDatabase.LoadAssetAtPath<GameObject>(plan.prefab));
     }
 
-    static string GetRelPath(Transform root, Transform t)
+    static ApplyResult Done(ApplyResult result, string where, UnityEngine.Object context)
     {
-        if (t == root) return root.name;
-        var parts = new List<string>();
-        while (t != null && t != root)
-        {
-            parts.Add(t.name);
-            t = t.parent;
-        }
-        parts.Reverse();
-        return string.Join("/", parts.ToArray());
-    }
-
-    static ApplyResult Fail(ApplyResult result, string msg, bool throwOnError)
-    {
-        result.Success = false;
-        result.Error = msg;
-        Debug.LogError("[ultc] " + msg);
-        if (throwOnError) throw new InvalidOperationException("[ultc] " + msg);
+        result.Success = true;
+        if (result.BrokenBindings.Count > 0)
+            Debug.LogError("[ultc] " + result.BrokenBindings.Count + " calls in " + where + " do not bind:\n" + string.Join("\n", result.BrokenBindings), context);
+        else
+            Debug.Log("[ultc] " + where + ": " + result.Calls + " calls in " + result.Blocks + " lists", context);
         return result;
     }
 
-    static void WriteCall(SerializedProperty calls, int index, Call call,
-                          Dictionary<string, UnityEngine.Object> refs)
+    static ApplyResult Fail(ApplyResult result, string message, bool throwOnError)
     {
-        calls.InsertArrayElementAtIndex(index);
-        var c = calls.GetArrayElementAtIndex(index);
-
-        UnityEngine.Object target = null;
-        if (!string.IsNullOrEmpty(call.target) && !refs.TryGetValue(call.target, out target))
-            throw new Exception("call targets undeclared '" + call.target + "'");
-        c.FindPropertyRelative("_Target").objectReferenceValue = target;
-        c.FindPropertyRelative("_MethodName").stringValue = call.method;
-
-        // InsertArrayElementAtIndex copies the previous element, so every field of every
-        // argument must be written explicitly - a stale _Object or _String from a copied
-        // neighbour is a silent, very confusing bug.
-        var args = c.FindPropertyRelative("_PersistentArguments");
-        args.ClearArray();
-        for (int i = 0; i < call.args.Count; i++)
-        {
-            Arg a = call.args[i];
-            args.InsertArrayElementAtIndex(i);
-            var p = args.GetArrayElementAtIndex(i);
-            p.FindPropertyRelative("_Type").intValue = a.t;
-            p.FindPropertyRelative("_Int").intValue = a.i;
-            p.FindPropertyRelative("_X").floatValue = a.x;
-            p.FindPropertyRelative("_Y").floatValue = a.y;
-            p.FindPropertyRelative("_Z").floatValue = a.z;
-            p.FindPropertyRelative("_W").floatValue = a.w;
-            p.FindPropertyRelative("_String").stringValue =
-                a.t == 2 ? (a.str ?? "") : (a.s ?? "");
-
-            UnityEngine.Object argObj = null;
-            if (a.t == 13 && !string.IsNullOrEmpty(a.target)
-                && !refs.TryGetValue(a.target, out argObj))
-                throw new Exception("object argument references undeclared '" + a.target + "'");
-            p.FindPropertyRelative("_Object").objectReferenceValue = argObj;
-        }
+        result.Error = message;
+        if (throwOnError) throw new InvalidOperationException("[ultc] " + message);
+        Debug.LogError("[ultc] " + message);
+        return result;
     }
 
-    static GameObject Resolve(GameObject root, string path)
+    /// <summary>
+    /// The importer of the prefab remembers which events ultc filled, so that an event removed from the
+    /// source is emptied as well. Data that something else keeps there is left alone.
+    /// </summary>
+    static Written ReadWritten(AssetImporter importer)
     {
-        if (string.IsNullOrEmpty(path)) return root;
-        Transform t = root.transform.Find(path);
-        return t == null ? null : t.gameObject;
-    }
-
-    static Type FindType(string name)
-    {
-        Type t = Type.GetType(name);
-        if (t != null) return t;
-        foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
-        {
-            t = asm.GetType(name);
-            if (t != null) return t;
-        }
+        if (importer.userData.StartsWith("{\"ultc\":")) return JsonUtility.FromJson<Written>(importer.userData);
+        if (string.IsNullOrEmpty(importer.userData)) return new Written();
         return null;
+    }
+
+    static void Write(GameObject root, Plan plan, Written written, ApplyResult result, bool validate)
+    {
+        var problems = new List<string>();
+        var objects = new Dictionary<string, GameObject>();
+        foreach (var t in plan.targets)
+        {
+            if (t.path.StartsWith(GenRoot + "/")) continue;
+            var go = Resolve(root, t.path, problems, "use " + t.name + " \"" + t.path + "\"");
+            if (go != null) objects[t.name] = go;
+        }
+        foreach (var name in plan.objects.Select(o => o.component).Concat(plan.events.Select(b => b.component)).Distinct())
+            if (!string.IsNullOrEmpty(name) && FindType(name) == null) problems.Add("this project has no type " + name);
+        Throw(problems);
+
+        Generate(root, plan, objects);
+
+        foreach (var b in plan.events)
+        {
+            var type = FindType(b.component);
+            if (objects[b.target].GetComponent(type) != null) continue;
+            if (type.Namespace == "UltEvents") objects[b.target].AddComponent(type);
+            else problems.Add("\"" + b.target + "\" has no " + type.Name + ", which event " + b.field + " needs");
+        }
+        var refs = new Dictionary<string, UnityEngine.Object>();
+        foreach (var t in plan.targets)
+        {
+            var go = objects[t.name];
+            if (string.IsNullOrEmpty(t.component)) { refs[t.name] = go; continue; }
+            var type = FindType(t.component);
+            var component = type == null ? null : go.GetComponent(type);
+            if (component != null) refs[t.name] = component;
+            else problems.Add("use " + t.name + " \"" + t.path + "\": " + (type == null ? "this project has no type " : "the object has no ") + t.component);
+        }
+        Throw(problems);
+
+        foreach (var o in plan.objects)
+            if (!string.IsNullOrEmpty(o.value)) SetField(objects[o.name].GetComponent(FindType(o.component)), "m_InteractorSource", refs[o.value]);
+
+        if (written != null)
+        {
+            foreach (string id in written.ultc) Clear(root, id);
+            written.ultc.Clear();
+        }
+        foreach (var b in plan.events)
+        {
+            var component = objects[b.target].GetComponent(FindType(b.component));
+            var calls = CallsOf(component, b.field);
+            calls.Clear();
+            foreach (var c in b.calls) calls.Add(MakeCall(c, refs));
+            EditorUtility.SetDirty(component);
+            if (PrefabUtility.IsPartOfPrefabInstance(component)) PrefabUtility.RecordPrefabInstancePropertyModifications(component);
+            string path = plan.targets.First(t => t.name == b.target).path;
+            if (written != null && !path.StartsWith(GenRoot + "/")) written.ultc.Add(path + "|" + b.component + "|" + b.field);
+            result.Calls += b.calls.Count;
+        }
+        result.Blocks = plan.events.Count;
+        result.GeneratedObjects = plan.objects.Count;
+        if (validate)
+        {
+            result.BrokenBindings.AddRange(ValidateBindings(root, out int total));
+            result.BindingsChecked = total;
+        }
+    }
+
+    static void Throw(List<string> problems)
+    {
+        if (problems.Count > 0) throw new Exception(string.Join("\n", problems.Distinct()));
+    }
+
+    static void Generate(GameObject root, Plan plan, Dictionary<string, GameObject> objects)
+    {
+        var old = root.transform.Find(GenRoot);
+        if (old != null) UnityEngine.Object.DestroyImmediate(old.gameObject);
+        if (plan.objects.Count == 0) return;
+        var holder = new GameObject(GenRoot);
+        holder.transform.SetParent(root.transform, false);
+        foreach (var o in plan.objects)
+        {
+            var go = new GameObject(o.named ? o.label ?? "" : o.name);
+            go.SetActive(false);        // LifeCycleEvents would run as soon as it is added
+            go.transform.SetParent(holder.transform, false);
+            go.transform.localPosition = new Vector3(o.x, o.y, o.z);
+            go.transform.localRotation = Quaternion.Euler(o.rx, o.ry, o.rz);
+            if (!string.IsNullOrEmpty(o.component))
+            {
+                var component = go.AddComponent(FindType(o.component));
+                if (o.component == "UltEvents.DelayedUltEventHolder") SetField(component, "_Delay", o.delay);
+            }
+            go.SetActive(o.active);
+            objects[o.name] = go;
+        }
+    }
+
+    static GameObject Resolve(GameObject root, string path, List<string> problems, string where)
+    {
+        var t = root.transform;
+        if (string.IsNullOrEmpty(path)) return root;
+        foreach (string part in path.Split('/'))
+        {
+            var found = t.Cast<Transform>().Where(c => c.name == part).ToList();
+            if (found.Count == 0)
+            {
+                var names = t.Cast<Transform>().Select(c => c.name).Take(8);
+                problems.Add(where + ": \"" + t.name + "\" has no child \"" + part + "\"" + (t.childCount > 0 ? "; it has " + string.Join(", ", names) : ""));
+                return null;
+            }
+            if (found.Count > 1)
+            {
+                problems.Add(where + ": \"" + t.name + "\" has " + found.Count + " children named \"" + part + "\"; rename them so that the path is unique");
+                return null;
+            }
+            t = found[0];
+        }
+        return t.gameObject;
+    }
+
+    static void Clear(GameObject root, string id)
+    {
+        var parts = id.Split('|');
+        var t = parts[0] == "" ? root.transform : root.transform.Find(parts[0]);
+        var type = FindType(parts[1]);
+        var component = t == null || type == null ? null : t.GetComponent(type);
+        if (component == null) return;
+        CallsOf(component, parts[2]).Clear();
+        EditorUtility.SetDirty(component);
+    }
+
+    // -- UltEvents, reached by reflection so that this file needs no assembly reference
+
+    const BindingFlags Instance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+    static readonly Dictionary<string, Type> types = new Dictionary<string, Type>();
+    static readonly Dictionary<(Type, string), FieldInfo> fields = new Dictionary<(Type, string), FieldInfo>();
+
+    public static Type FindType(string name)
+    {
+        if (types.TryGetValue(name, out var type)) return type;
+        type = Type.GetType(name);
+        if (type == null)
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+                if ((type = assembly.GetType(name)) != null) break;
+        return types[name] = type;
+    }
+
+    static FieldInfo Field(Type type, string name)
+    {
+        if (fields.TryGetValue((type, name), out var field)) return field;
+        for (var t = type; t != null && field == null; t = t.BaseType) field = t.GetField(name, Instance | BindingFlags.DeclaredOnly);
+        return fields[(type, name)] = field;
+    }
+
+    static void SetField(object on, string name, object value)
+    {
+        var field = Field(on.GetType(), name);
+        if (field == null) throw new Exception(on.GetType().Name + " has no field " + name);
+        field.SetValue(on, value);
+    }
+
+    static IList CallsOf(Component component, string eventField)
+    {
+        var field = Field(component.GetType(), eventField);
+        if (field == null) throw new Exception(component.GetType().Name + " has no field " + eventField);
+        object e = field.GetValue(component);
+        if (e == null) field.SetValue(component, e = Activator.CreateInstance(field.FieldType));
+        var list = Field(field.FieldType, "_PersistentCalls");
+        if (list == null) throw new Exception(component.GetType().Name + "." + eventField + " is not an UltEvent");
+        var calls = (IList)list.GetValue(e);
+        if (calls == null) list.SetValue(e, calls = (IList)Activator.CreateInstance(list.FieldType));
+        return calls;
+    }
+
+    static object MakeCall(Call call, Dictionary<string, UnityEngine.Object> refs)
+    {
+        var argType = FindType("UltEvents.PersistentArgument");
+        var kind = FindType("UltEvents.PersistentArgumentType");
+        var args = Array.CreateInstance(argType, call.args.Count);
+        for (int n = 0; n < args.Length; n++)
+        {
+            var a = call.args[n];
+            object made = Activator.CreateInstance(argType, true);
+            SetField(made, "_Type", Enum.ToObject(kind, a.t));
+            SetField(made, "_Int", a.i);
+            SetField(made, "_X", a.x);
+            SetField(made, "_Y", a.y);
+            SetField(made, "_Z", a.z);
+            SetField(made, "_W", a.w);
+            SetField(made, "_String", (a.t == 2 ? a.str : a.s) ?? "");
+            if (!string.IsNullOrEmpty(a.target)) SetField(made, "_Object", refs[a.target]);
+            args.SetValue(made, n);
+        }
+        object result = Activator.CreateInstance(FindType("UltEvents.PersistentCall"), true);
+        SetField(result, "_Target", string.IsNullOrEmpty(call.target) ? null : refs[call.target]);
+        SetField(result, "_MethodName", call.method);
+        SetField(result, "_PersistentArguments", args);
+        return result;
+    }
+
+    // -- checking
+
+    /// <summary>Asks UltEvents to find the method of every call below root; returns the ones it cannot find.</summary>
+    public static List<string> ValidateBindings(GameObject root, out int totalChecked)
+    {
+        var broken = new List<string>();
+        int total = 0;
+        ForEachCall(root, (component, field, call) =>
+        {
+            total++;
+            string method = (string)Field(call.GetType(), "_MethodName").GetValue(call);
+            if (method == InGameSetter && FindType(SetterType)?.GetMethod("ArrayItemSetter1", Instance | BindingFlags.Static) == null) return;
+            if (call.GetType().GetMethod("GetMethodSafe", Instance).Invoke(call, null) != null) return;
+            var target = Field(call.GetType(), "_Target").GetValue(call) as UnityEngine.Object;
+            broken.Add(PathOf(root.transform, component.transform) + " " + component.GetType().Name + "." + field + ": "
+                       + (target != null ? target.GetType().Name + "." : "") + method);
+        });
+        totalChecked = total;
+        return broken;
+    }
+
+    static void ForEachCall(GameObject root, Action<Component, string, object> visit)
+    {
+        var eventBase = FindType("UltEvents.UltEventBase");
+        if (eventBase == null) return;
+        foreach (var component in root.GetComponentsInChildren<MonoBehaviour>(true))
+        {
+            if (component == null) continue;
+            for (var type = component.GetType(); type != typeof(MonoBehaviour); type = type.BaseType)
+                foreach (var field in type.GetFields(Instance | BindingFlags.DeclaredOnly))
+                {
+                    if (!eventBase.IsAssignableFrom(field.FieldType)) continue;
+                    object e = field.GetValue(component);
+                    if (e == null || !(Field(field.FieldType, "_PersistentCalls").GetValue(e) is IList calls)) continue;
+                    foreach (object call in calls)
+                        if (call != null) visit(component, field.Name, call);
+                }
+        }
+    }
+
+    static string PathOf(Transform root, Transform t)
+    {
+        string path = t.name;
+        while (t != root && (t = t.parent) != null) path = t.name + "/" + path;
+        return path;
+    }
+
+    // -- Play Mode
+
+    // Filling an argument array uses a method that the game's System.Core has and the editor's lacks.
+    // The objects of a scene get a stand-in when Play Mode starts; assets keep the real one.
+    const string SetterType = "System.Linq.Expressions.Interpreter.CallInstruction";
+    const string InGameSetter = SetterType + ", System.Core, Version=4.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e.ArrayItemSetter1";
+
+    [PostProcessScene]
+    static void OnPostProcessScene()
+    {
+        if (!EditorApplication.isPlayingOrWillChangePlaymode || BuildPipeline.isBuildingPlayer) return;
+        for (int n = 0; n < UnityEngine.SceneManagement.SceneManager.sceneCount; n++)
+            foreach (var root in UnityEngine.SceneManagement.SceneManager.GetSceneAt(n).GetRootGameObjects()) UseEditorSetter(root);
+    }
+
+    /// <summary>Makes calls on runtime objects work in Play Mode below an object that was spawned there.</summary>
+    public static void UseEditorSetter(GameObject root)
+    {
+        if (FindType(SetterType)?.GetMethod("ArrayItemSetter1", Instance | BindingFlags.Static) != null) return;
+        string standIn = typeof(UltEventCompiler).AssemblyQualifiedName + "." + nameof(SetArrayItem);
+        ForEachCall(root, (component, field, call) =>
+        {
+            var name = Field(call.GetType(), "_MethodName");
+            if ((string)name.GetValue(call) != InGameSetter) return;
+            name.SetValue(call, standIn);
+            SetField(call, "_Method", null);
+        });
+    }
+
+    static void SetArrayItem(Array array, int index, object value)
+    {
+        array.SetValue(value, index);
     }
 }

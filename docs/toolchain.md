@@ -1,138 +1,105 @@
-# `ultc` Toolchain Guide
+# Tools
 
-`ultc` splits cleanly into four zero-dependency components:
-
-| Component | Runs in | Role |
-|---|---|---|
-| `ultc.py` | Python 3.8+ (anywhere) | Compiles `.ult` source into a portable JSON build plan |
-| `ultsim.py` | Python 3.8+ (anywhere) | Executes plans (or `.ult` files) offline to verify behaviour |
-| `unity/Editor/UltEventCompiler.cs` | Unity Editor (`Assets/Editor/`) | Applies plans to prefabs/scene objects & validates bindings |
-| `unity/Editor/UltcWindow.cs` | Unity Editor (`Assets/Editor/`) | Interactive compiler window with Graph, Source, Stats & Log tabs |
-
-Plans reference targets strictly by **hierarchy path and component type name**, never by Unity
-file GUIDs — moving objects or rebuilding meshes only requires re-applying the plan.
-
-## Installation
-
-### 1. Python CLI (optional `pip` install)
+## Command line
 
 ```bash
-pip install -e .
-ultc --version
-ultsim --selftest
+python ultc.py door.ult -p Assets/Door.prefab
 ```
 
-Or run `python ultc.py` / `python ultsim.py` directly with **zero external packages**.
+writes `door.json`, the plan that Unity applies. It names objects by path and components by type, so it
+does not depend on the project.
 
-### 2. Unity Editor integration
-
-1. Copy `unity/Editor/UltEventCompiler.cs` and `unity/Editor/UltcWindow.cs` into your Unity
-   project's `Assets/Editor/`.
-2. Copy `ultc.py` into `Assets/Editor/ultc/ultc.py` (or anywhere in the project — `UltcWindow`
-   auto-detects it).
-3. Open **Tools ▸ UltEvents ▸ Compiler** in Unity.
-
-### 3. VS Code / Cursor / Antigravity syntax highlighting
-
-Copy or symlink `editors/vscode/` into your extensions directory:
-- Windows: `%USERPROFILE%\.vscode\extensions\ultc-lang`
-- macOS / Linux: `~/.vscode/extensions/ultc-lang`
-
-Reload the editor and any `.ult` file gets full syntax highlighting, comment toggling (`#`),
-and bracket auto-closing.
-
-## Command line (`ultc`)
-
-```bash
-# Inspect generated call graph without writing anything
-python ultc.py examples/plane.ult --dump
-
-# Compile to a prefab-bound JSON plan (recommended!)
-python ultc.py logic.ult -p Assets/MyMod/MyVehicle.prefab -o logic.json
-
-# Validate syntax, types, and cost hotspots in CI / pre-commit
-python ultc.py logic.ult --check --stats --strict
-
-# Fail loudly if -p <prefab> is forgotten in an automated build script
-python ultc.py logic.ult -p Assets/MyMod/MyVehicle.prefab --require-prefab --quiet
-```
-
-### Flags
-
-| Flag | Effect |
+| Option | |
 |---|---|
-| `-p, --prefab <path>` | Unity asset path recorded in the JSON plan (`Assets/.../Foo.prefab`) |
-| `-o, --out <path>` | Output JSON path (defaults to `<source>.json`) |
-| `--dump` | Print the compiled call graph to stdout; write no files |
-| `--check` | Compile & validate only; write no files |
-| `--stats` | Print per-block call count table, FixedUpdate/Update totals & object breakdown |
-| `--warnings` | Show unused-variable and `&&`/`||` hotspot warnings |
-| `--strict` | Fail with exit code 1 if any warnings are emitted |
-| `--require-prefab` | Fail with exit code 1 if `-p` is omitted when emitting a plan |
-| `--quiet` | Print only errors and the one-line summary |
+| `-p PREFAB` | the prefab; replaces the `prefab` line of the script |
+| `-o FILE` | where to write the plan |
+| `--set NAME=VALUE` | replaces the value of an `expose` constant; may be repeated |
+| `-O LEVEL` | how much to optimize, 0 to 3; see [Optimization](language.md#optimization) |
+| `--check` | reports mistakes, writes nothing |
+| `--stats` | how many calls every event makes |
+| `--dump` | prints all calls, writes nothing |
+| `--ult` | prints the script in the ultc language, writes nothing |
+| `--types LANGUAGE` | writes files for completion into the folder given as the source |
+| `--strict` | warnings are errors |
+| `--require-prefab` | fails when no prefab is given |
+| `--quiet` | prints only errors and warnings |
+| `--json` | prints mistakes, plan, costs and names as JSON, for editors |
+| `--stdin` | reads the text from the input; the file name still tells the language |
+| `--info` | prints the words, functions and events of the language as JSON |
 
-## Offline simulator (`ultsim`)
+The exit code is 0 when the script compiled.
 
-Run the built-in 28-behaviour test suite:
+`pip install .` adds the commands `ultc` and `ultsim`.
+
+## Simulator
+
+`ultsim.py` runs a script or a plan without Unity:
 
 ```bash
-python ultsim.py --selftest
+python ultsim.py examples/turret_tracking.ult --steps 5 --trace
+python ultsim.py door.ult --event button
 ```
 
-Simulate any `.ult` file or compiled `.json` plan directly with step-by-step call tracing:
-
-```bash
-python ultsim.py examples/turret_tracking.ult --block logic:_FixedUpdateEvent --steps 3 --trace
-```
-
-Or drive it from Python unit tests with custom mocks (e.g. simulating LabFusion's 4 modes for
-`RPCBool.SetValue`):
+From Python:
 
 ```python
-import ultc, ultsim
+import ultc
+from ultc.sim import Sim
 
-plan = ultc.Compiler().compile(open("examples/fusion_rpc_switch.ult").read(), "")
-sim = ultsim.Sim(plan)
-sim.mock("rpcPower", "SetValue", False)  # simulate offline / Purgatory
-sim.fire("reqToggle", "_Event")
-assert sim.flag("powerOn") is True
+with open('door.ult') as f:
+    sim = Sim(ultc.Compiler().compile(f.read()))
+sim.begin()                             # awake, enable, start
+sim.fire('button', '_Event')
+sim.tick(50)                            # 50 frames
+print(sim.value('open'), sim.objects['door'].rot, sim.output, sim.errors)
 ```
 
-## Unity Editor window & automated builders
+`sim.mock(target, method, result)` sets what a method of the game returns. The simulator has positions,
+parents, active states, timers and the math of Unity. It has no physics: nothing falls or collides.
 
-### Interactive workflow
+## Unity
 
-Open **Tools ▸ UltEvents ▸ Compiler**:
-- Drag a `.ult` file onto the window (or click **Browse** / **New**).
-- Assign the target **Prefab** (leave blank to apply to the currently selected scene object).
-- Click **Compile & Apply** to compile, rebuild `__ultc/`, write every event block cleanly, and
-  automatically verify every `PersistentCall.GetMethodSafe()` binding.
-- Inspect the **Graph**, **Source**, **Stats**, and **Log** tabs.
-- Press **`Ctrl+Shift+U`** anywhere in Unity to re-apply the last plan.
-- Use **Tools ▸ UltEvents ▸ Validate Selected Bindings** to audit UltEvents bindings on any
-  selected prefab or scene object.
+**Tools > UltEvents > Compiler** compiles in the background. It shows the script with the number of calls each
+line makes, the calls, and the cost of every event. A click on a mistake or a double click on a line opens your
+editor there. The prefab, the values of `expose` constants, the optimization level and "Compile on save" are kept
+in the `.meta` file of the script.
 
-### Calling from an automated C# builder script
+**Tools > UltEvents** also has:
 
-Use `UltEventCompiler.ApplyPlan` with `throwOnError: true` so a missing `-p`, moved GameObject,
-or broken method binding fails the build immediately instead of shipping a broken prefab:
+- *Apply Plan...* for a plan made on the command line
+- *Re-apply Last Plan* (Ctrl+Shift+U)
+- *Validate Selected Bindings*, which checks every UltEvent of the selected object
+
+From an editor script:
 
 ```csharp
-var res = UltEventCompiler.ApplyPlan(planPath, throwOnError: true, validateBindings: true);
-if (res.BrokenBindings.Count > 0)
-    throw new Exception("Broken UltEvent bindings: " + string.Join("; ", res.BrokenBindings));
+var result = UltEventCompiler.ApplyPlan("door.json", throwOnError: true);
+if (result.BrokenBindings.Count > 0)
+    throw new Exception(string.Join("\n", result.BrokenBindings));
 ```
 
-## Troubleshooting
+## When something is wrong
 
-- **"plan has no prefab path"** — pass `-p Assets/.../My.prefab` to `ultc.py` (and `--require-prefab`
-  in build scripts). Without `-p`, `ApplyPlan` falls back to `Selection.activeGameObject` and fails
-  if nothing is selected.
-- **Broken binding reported after apply** — `UltEventCompiler.ValidateBindings` checks
-  `PersistentCall.GetMethodSafe()` against Unity's loaded assemblies. Check spelling, ensure
-  you are accessing a property (not a C# field), and verify the component declared in `use`
-  actually owns that method.
-- **Python not found on Windows** — the Microsoft Store `python` stub can exit silently; point
-  **Tooling ▸ Python** directly at your real `python.exe`.
-- **Branch never fires again** — check whether you wrote `when` (edge-triggered, fires once on
-  change) when you meant `if` (level-triggered, fires every evaluation).
+- **"the plan will need an object selected in Unity"**: no prefab is named. Use `-p` or a `prefab` line.
+- **A call does not bind**: the component of `use` is not on that object, or the project has another
+  version of the SDK than the list in `ultc/api.json.gz`. `tools/dump_api` makes that list anew from the
+  assemblies of a project.
+- **Python was not found**: write the path of `python.exe` under *Tools* in the window.
+- **Nothing happens in the game**: look for exceptions in `Player.log`. An exception ends the event it
+  happened in.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests
+python tests/test_random.py 2000 1000
+python tests/test_levels.py my_script.ult
+python tests/real_languages.py
+node tests/test_vscode.js
+```
+
+`test_random.py` makes random programs and compares what the compiled events do with an interpreter of the
+source; the same programs are also written in the other four languages. `test_levels.py` runs a script at every
+optimization level with the same random inputs, compares everything it does, and prints the calls of a frame at
+each level. `real_languages.py` gives such
+scripts to `python`, `node`, `cargo` and `dotnet` where they are installed, to see that they are valid.
