@@ -242,7 +242,9 @@ public static class UltEventCompiler
             if (!string.IsNullOrEmpty(name) && FindType(name) == null) problems.Add("this project has no type " + name);
         Throw(problems);
 
-        Generate(root, plan, objects);
+        var made = Generate(root, plan);
+        foreach (var t in plan.targets)
+            if (made.TryGetValue(t.path, out var go)) objects[t.name] = go;
 
         foreach (var b in plan.events)
         {
@@ -264,7 +266,7 @@ public static class UltEventCompiler
         Throw(problems);
 
         foreach (var o in plan.objects)
-            if (!string.IsNullOrEmpty(o.value)) SetField(objects[o.name].GetComponent(FindType(o.component)), "m_InteractorSource", refs[o.value]);
+            if (!string.IsNullOrEmpty(o.value)) SetField(made[o.path].GetComponent(FindType(o.component)), "m_InteractorSource", refs[o.value]);
 
         if (written != null)
         {
@@ -297,11 +299,13 @@ public static class UltEventCompiler
         if (problems.Count > 0) throw new Exception(string.Join("\n", problems.Distinct()));
     }
 
-    static void Generate(GameObject root, Plan plan, Dictionary<string, GameObject> objects)
+    /// <summary>The generated objects by path. A timer is called by another name than its object has.</summary>
+    static Dictionary<string, GameObject> Generate(GameObject root, Plan plan)
     {
+        var made = new Dictionary<string, GameObject>();
         var old = root.transform.Find(GenRoot);
         if (old != null) UnityEngine.Object.DestroyImmediate(old.gameObject);
-        if (plan.objects.Count == 0) return;
+        if (plan.objects.Count == 0) return made;
         var holder = new GameObject(GenRoot);
         holder.transform.SetParent(root.transform, false);
         foreach (var o in plan.objects)
@@ -317,8 +321,9 @@ public static class UltEventCompiler
                 if (o.component == "UltEvents.DelayedUltEventHolder") SetField(component, "_Delay", o.delay);
             }
             go.SetActive(o.active);
-            objects[o.name] = go;
+            made[o.path] = go;
         }
+        return made;
     }
 
     static GameObject Resolve(GameObject root, string path, List<string> problems, string where)

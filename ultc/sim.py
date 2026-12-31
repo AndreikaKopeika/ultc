@@ -713,6 +713,12 @@ class Sim:
     def on_get_activeInHierarchy(self, o, a, _):
         return self.alive(o)
 
+    def on_get_enabled(self, o, a, _):
+        return o.props.get('enabled', True)
+
+    def on_get_isActiveAndEnabled(self, o, a, _):
+        return self.alive(o) and o.props.get('enabled', True)
+
     def on_get_name(self, o, a, _):
         return o.name
 

@@ -150,6 +150,7 @@ class Compiler(Values):
         self.source = None          # the program as written
         self.macro_args = None
         self.counter = 0
+        self.taken = set()          # names of the script and of the generated objects
         self.pos = (0, 0)
         self.site = None            # where the macro being expanded is used
         self.prefab = ''
@@ -224,6 +225,7 @@ class Compiler(Values):
         self.program = program
         if self.source is None:
             self.source = copy.deepcopy(program)       # what follows changes the declarations
+        self.taken = {d.name for d in program if hasattr(d, 'name')}
         for d in program:
             self.guard(self.declare, d)
         for name in self.overrides:
@@ -299,8 +301,8 @@ class Compiler(Values):
             delay = self.constant(d.delay, 'a timer delay')
             if delay.ty not in NUMBERS or delay.const < 0:
                 self.err('a timer delay is a number of seconds')
-            self.new_object('timer_' + d.name, DELAYED, delay=delay.const)
-            self.targets[d.name] = {'name': d.name, 'path': ROOT + '/timer_' + d.name, 'component': DELAYED}
+            o = self.new_object(self.free('timer_' + d.name), DELAYED, delay=delay.const)
+            self.targets[d.name] = {'name': d.name, 'path': o['path'], 'component': DELAYED}
         elif kind is syntax.Event and d.kind == 'holder':
             self.events.setdefault(('holder', d.target), d.pos[0])
 
@@ -412,11 +414,18 @@ class Compiler(Values):
              'x': 0.0, 'y': 0.0, 'z': 0.0, 'delay': float(delay), 'hidden': hidden}
         o.update(values)
         self.objects.append(o)
+        self.taken.add(name)
         return o
 
     def new_target(self, name, component='', **options):
         self.new_object(name, component, **options)
         self.targets[name] = {'name': name, 'path': ROOT + '/' + name, 'component': '' if component == LIFECYCLE else component}
+        return name
+
+    def free(self, name):
+        """The script may have a `use if_1` or `use var_x` of its own."""
+        while name in self.taken:
+            name += '_'
         return name
 
     def unique(self, stem):
@@ -455,7 +464,7 @@ class Compiler(Values):
             values.update(named=True, label=init.const if init is not None else '')
         if component == OBJECT_STORE:
             active = False                      # its own OnEnable must never run
-        full = prefix + (self.unique(name) if hidden else name)
+        full = self.free(prefix + (self.unique(name) if hidden else name))
         self.new_object(full, component if component != TRANSFORM else '', active=active, hidden=hidden, **values)
         self.targets[full] = {'name': full, 'path': ROOT + '/' + full, 'component': component}
         state = State(name if not hidden else full, ty, full, hidden, pos or (0, 0), key, store)
@@ -998,7 +1007,7 @@ class Compiler(Values):
 
     def new_latch(self, stem):
         """A list that runs when its object is switched on."""
-        return CallList(self.new_target(self.unique(stem), LIFECYCLE, active=False, hidden=True), LIFECYCLE, '_EnableEvent')
+        return CallList(self.new_target(self.free(self.unique(stem)), LIFECYCLE, active=False, hidden=True), LIFECYCLE, '_EnableEvent')
 
     def fill(self, block, body, reset=True, known=()):
         block.optional = True
@@ -1195,7 +1204,7 @@ class Compiler(Values):
         self.check_value(delay)
         if delay.ty not in NUMBERS or delay.known and delay.const < 0:
             self.err('after needs a number of seconds')
-        name = self.new_target(self.unique('after'), DELAYED, delay=delay.const if delay.known else 0.0, hidden=True)
+        name = self.new_target(self.free(self.unique('after')), DELAYED, delay=delay.const if delay.known else 0.0, hidden=True)
         block = CallList(name, DELAYED, '_Event')
         block.chance = 0.1
         self.blocks.append(block)
@@ -1293,7 +1302,7 @@ class Compiler(Values):
     def run_func(self, d, values):
         """Compile the function once as its own event and call that."""
         if d.name not in self.compiled_funcs:
-            target = self.new_target('func_' + d.name, HOLDER, hidden=True)
+            target = self.new_target(self.free('func_' + d.name), HOLDER, hidden=True)
             block = CallList(target, HOLDER, '_Event')
             self.blocks.append(block)
             outer = self.scope, self.routine

@@ -320,6 +320,58 @@ event go holder:
             s.flush_timers()
         assert s.var('n') == 3
 
+    def test_names_of_generated_objects_avoid_the_names_of_the_script(self):
+        p = compile_src("""
+use go "Go" UltEventHolder
+use var_n "A" GameObject
+use if_1 "B" GameObject
+use timer_tick "C" GameObject
+use func_f "D" GameObject
+var n = 0
+var x_1 = 5
+
+timer tick 0.5:
+    n += 10
+
+func f(x):
+    if x > 2:
+        return
+    n += x
+    tick.Invoke()
+
+event go holder:
+    f(1)
+    f(2)
+    if n > 2:
+        if_1.SetActive(false)
+        var_n.SetActive(false)
+        timer_tick.SetActive(false)
+        func_f.SetActive(false)
+""")
+        names = [t['name'] for t in p['targets']]
+        assert len(names) == len(set(names))
+        s = Sim(p)
+        s.fire('go', '_Event')
+        s.flush_timers()
+        assert s.value('n') == 23, s.value('n')
+        assert [s.by_path[x].active for x in 'ABCD'] == [False] * 4
+        assert {o['path'] for o in p['objects']}.isdisjoint('ABCD')
+
+    def test_a_component_is_enabled_until_it_is_switched_off(self):
+        s = Sim(compile_src("""
+use go "Go" UltEventHolder
+use sound "S" AudioSource
+
+event go holder:
+    print(f"{sound.enabled} {sound.isActiveAndEnabled}")
+    sound.gameObject.SetActive(false)
+    print(f"{sound.enabled} {sound.isActiveAndEnabled}")
+    sound.enabled = false
+    print(sound.enabled)
+"""))
+        s.fire('go', '_Event')
+        assert s.output == ['True True', 'True False', 'False'], s.output
+
     def test_string_format_renders_values(self):
         p = compile_src("""
 use hud "HUD" TMPro.TextMeshPro
