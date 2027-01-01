@@ -18,6 +18,11 @@ classifiers = [
     "Topic :: Software Development :: Compilers",
 ]
 
+[project.urls]
+Homepage = "https://andreikakopeika.github.io/ultc/"
+Repository = "https://github.com/AndreikaKopeika/ultc"
+Issues = "https://github.com/AndreikaKopeika/ultc/issues"
+
 [project.scripts]
 ultc = "ultc.cli:main"
 ultsim = "ultc.cli:simulate"

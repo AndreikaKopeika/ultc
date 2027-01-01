@@ -1,4 +1,8 @@
+[![ultc](docs/banner.png)](https://andreikakopeika.github.io/ultc/)
+
 # ultc
+
+**[Website](https://andreikakopeika.github.io/ultc/)** · [Quick start](https://andreikakopeika.github.io/ultc/start.html) · [Examples](https://andreikakopeika.github.io/ultc/examples.html) · [На русском](https://andreikakopeika.github.io/ultc/ru/)
 
 BONELAB mods cannot contain C# code, but they can contain UltEvents: lists of method calls stored
 in a prefab. ultc compiles a script into such lists. Nothing has to be installed in the game.
@@ -36,7 +40,7 @@ These are the same program five times. What each language can do here is in
 
 You need Python 3.11 or newer. There are no other dependencies.
 
-1. Copy `ultc.py` and the folder `ultc` into `Assets/Editor/ultc/` of your Unity project, and the
+1. [Download ultc](https://github.com/AndreikaKopeika/ultc/archive/refs/heads/main.zip) and unpack it. Copy `ultc.py` and the folder `ultc` into `Assets/Editor/ultc/` of your Unity project, and the
    three files of `unity/Editor/` into `Assets/Editor/`.
 2. Open **Tools > UltEvents > Compiler**, choose a script and a prefab.
 3. Press **Compile and apply**.
@@ -68,11 +72,25 @@ other languages see [docs/languages.md](docs/languages.md#completion).
 
 ## Documentation
 
+The [website](https://andreikakopeika.github.io/ultc/) explains everything from the first lamp to a turret, with examples to copy.
+The short reference is here:
+
 - [docs/language.md](docs/language.md): the ultc language
 - [docs/languages.md](docs/languages.md): Python, JavaScript, C# and Rust
 - [docs/toolchain.md](docs/toolchain.md): command line, simulator, Unity, tests
 
-The website with a quick start and examples, in Russian and English, is in `site/`.
-`python site/build.py` writes it to `site/out`.
+## Working on ultc
+
+| Folder | What is in it |
+|---|---|
+| `ultc/` | the compiler, the optimizer and the simulator |
+| `ultc/languages/` | Python, JavaScript, C# and Rust |
+| `unity/Editor/` | the window in Unity and the part that writes into the prefab |
+| `editors/vscode/` | the extension for VS Code |
+| `site/` | the website; `python site/build.py` writes it to `site/out` |
+| `tests/` | `python -m unittest discover -s tests` |
+
+If a script does not do what it should, [open an issue](https://github.com/AndreikaKopeika/ultc/issues/new/choose)
+with the script.
 
 License: [MIT](LICENSE)
