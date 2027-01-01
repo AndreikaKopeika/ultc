@@ -1,5 +1,4 @@
 """Pixel pictures of the pages. # ink, b blue, l light blue, w white, r red, . nothing"""
-import math
 import re
 
 SPRITES = {
@@ -327,27 +326,10 @@ def path(rows, char='#'):
     return ''.join('M%d %dh%dv1h-%dz' % (m.start(), y, len(m[0]), len(m[0])) for y, row in enumerate(rows) for m in re.finditer(re.escape(char) + '+', row))
 
 
-def in_bone(x, y):
-    """A bone bent into the letter u, 32 by 32."""
-    side = abs(x - 16)
-    if y > 18:
-        return 5 < math.hypot(side, y - 18) < 10.5
-    return 5 < side < 10.5 and y > 8 or min(math.hypot(side - 5, y - 6.5), math.hypot(side - 11, y - 6.5)) < 3.2
-
-
-def icon(plate):
-    """With an outline for the header, on a plate for the tab of the browser."""
-    def pixel(x, y):
-        if in_bone(x, y):
-            return 'w' if in_bone(x + 1, y + 1) and in_bone(x + 2, y + 1) else 'l'
-        if plate:
-            return 'b' if max(abs(x - 16), 12) + max(abs(y - 16), 12) < 28 else '.'
-        return '#' if any(in_bone(x + i, y + j) for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (-2, 0), (0, 2), (0, -2), (1, 1), (-1, 1), (1, -1), (-1, -1))) else '.'
-    rows = [''.join(pixel(x + .5, y + .5) for x in range(32)) for y in range(32)]
-    colors = ('b', '#1f84e6'), ('#', '#0d1724'), ('l', '#9bdcff'), ('w', '#fff')
-    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="64" height="64" shape-rendering="crispEdges">%s</svg>\n' % ''.join(
-        '<path fill="%s" d="%s"/>' % (color, path(rows, char)) for char, color in colors if path(rows, char))
-
+# the letter u with one lit pixel; the tab of the browser may be light or dark
+MARK = '<path class="ink" d="M1 1h5v9h9v5h-14z"/><path fill="#3d9eff" d="M10 1h5v5h-5z"/><path class="ink" d="M10 6h5v4h-5z"/>'
+LOGO = '<svg class="mark" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">%s</svg>' % MARK
+ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges"><style>.ink{fill:#0d1724}@media(prefers-color-scheme:dark){.ink{fill:#fff}}</style>%s</svg>\n' % MARK
 
 WORD = '''
 .........###....###...........

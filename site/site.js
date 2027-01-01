@@ -34,21 +34,45 @@ const menu = document.querySelector(".menu");
 if (menu && matchMedia("(max-width: 860px)").matches) menu.open = false;
 
 const canvas = document.querySelector(".sky canvas"), home = document.getElementById("presses");
+const page = document.documentElement.classList, title = document.querySelector(".title h1");
+const keep = (where, name, value) => { try { where[name] = value; } catch {} };
+let before = {};
+try { before = JSON.parse(sessionStorage.sky || "{}"); } catch {}
+
 const world = new World(canvas, {
   sprite: canvas.dataset.sprite,
   toys: !!home,
-  night: !home && matchMedia("(prefers-color-scheme: dark)").matches,
+  night: page.contains("night"),
+  time: before.time,
+  whole: !home && !!before.sprite,
+});
+
+// From page to page the sky goes on, and the pixels of one title build the next.
+if (title) {
+  const show = () => page.remove("morph");
+  if (page.contains("morph")) {
+    setTimeout(show, 2500);
+    const { fontWeight, fontSize, fontFamily } = getComputedStyle(title);
+    document.fonts.load(`${fontWeight} ${fontSize} ${fontFamily}`, title.textContent).then(() => world.morph(before, title, show)).catch(show);
+  }
+  addEventListener("pageshow", (e) => e.persisted && show());
+}
+addEventListener("pagehide", () => {
+  const sky = { time: world.time };
+  if (title) Object.assign(sky, { sprite: canvas.dataset.sprite, points: world.squares(title) });
+  keep(sessionStorage, "sky", JSON.stringify(sky));
 });
 
 // Home: every press shows what the simulator recorded for it when the page was built.
+// The lamp is the light switch of the whole site.
 if (home) {
   const presses = JSON.parse(home.textContent), press = document.querySelector(".press");
   const calls = all(".work .calls li"), lines = all(".work .code span[data-l]");
-  const names = [press.textContent, press.dataset.again];
-  let at = 0, timers = [];
+  const names = [press.textContent, press.dataset.again], untouched = { calls: [], on: false, label: "0" };
+  let at = page.contains("night") ? -1 : 0, timers = [];
 
   function show(slow) {
-    const now = presses[at];
+    const now = presses[at] || untouched;
     timers.forEach(clearTimeout);
     timers = [];
     for (const li of calls) {
@@ -65,13 +89,14 @@ if (home) {
       slow ? timers.push(setTimeout(run, i * 45)) : (run(), li.classList.remove("now"));
     });
     document.querySelector(".count").textContent = now.calls.length;
-    document.documentElement.classList.toggle("night", !now.on);
+    page.toggle("night", !now.on);
     press.textContent = names[at === presses.length - 1 ? 1 : 0];
     world.light(now.on, now.label);
   }
   world.onpress = () => {
     at = (at + 1) % presses.length;
     show(true);
+    keep(localStorage, "light", +presses[at].on);
     if (at === presses.length - 1) world.pop();
   };
   press.onclick = () => world.press();

@@ -20,7 +20,7 @@ from ultc.cli import compile_file
 from ultc.sim import Sim, text as shown
 from ultc.syntax import KEYWORDS
 
-from sprites import EDGE, LETTERS, SPRITES, icon, svg
+from sprites import EDGE, ICON, LETTERS, LOGO, SPRITES, svg
 from texts import FUNCTIONS, GROUPS, PAGES, UI
 
 REPO = 'https://github.com/AndreikaKopeika/ultc'
@@ -297,11 +297,12 @@ def frame(lang, page, title, sky, body, version, kind):
     there = ('../' if lang == 'ru' else 'ru/') + page + '.html'
     here = ' aria-current="page"'
     return f'''<!doctype html>
-<html lang="{lang}" class="{kind}">
+<html lang="{lang}" class="{kind} night">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>{esc(title)}</title>
+<script>try {{ const c = document.documentElement.classList; if (localStorage.light === "1") c.remove("night"); if (c.contains("doc") && JSON.parse(sessionStorage.sky || "{{}}").sprite && !matchMedia("(prefers-reduced-motion: reduce)").matches) c.add("morph"); }} catch {{}}</script>
 <meta name="description" content="{esc(ui['about'])}">
 <link rel="alternate" hreflang="{other}" href="{there}">
 <link rel="icon" href="{root}icon.svg?v={version}">
@@ -312,7 +313,7 @@ def frame(lang, page, title, sky, body, version, kind):
 <body>
 <a class="skip" href="#main">{ui['skip']}</a>
 <header class="top">
-<a class="logo" href="index.html" aria-label="ultc"><img src="{root}logo.svg?v={version}" alt="" width="48" height="48">{LETTERS if kind == 'doc' else ''}</a>
+<a class="logo" href="index.html" aria-label="ultc">{LOGO}{LETTERS if kind == 'doc' else ''}</a>
 <nav aria-label="{ui['site']}">
 <a href="start.html"{here if page == 'start' else ''}>{ui['start']}</a>
 <a href="how.html"{here if kind == 'doc' and page not in ('start', 'examples') else ''}>{ui['docs']}</a>
@@ -341,7 +342,6 @@ def home(lang, titles, version):
         sim.steps = []
         sim.fire('button', '_Event')
         presses.append({'calls': sim.steps, 'on': sim.objects['lamp'].props['enabled'], 'label': sim.objects['label'].text})
-    counts = [len(p['calls']) for p in presses]
     data = json.dumps(presses, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c')
     tabs = []
     for language, (_, end) in LANGUAGES.items():
@@ -352,7 +352,7 @@ def home(lang, titles, version):
     contents = ''.join('<div>%s</div>' % ''.join(groups[n] for n in column) for column in ((0, 3, 5), (1,), (2, 4)))
     page = FENCE.sub(lambda m: fenced(m[0].split('\n')[0][3:], '\n'.join(m[0].split('\n')[1:-1]), lang, lang + '/index.html'), page_source(lang, 'index.html'))
     for name, value in {'code': rows(code, 'ult', report.line_costs(plan)),
-                        'calls': listing(plan), 'count': str(counts[0]), 'data': data, 'tabs': tab_set(tabs), 'contents': contents,
+                        'calls': listing(plan), 'count': '0', 'data': data, 'tabs': tab_set(tabs), 'contents': contents,
                         'repo': REPO}.items():
         page = page.replace('{%s}' % name, value)
     return frame(lang, 'index', ui['title'], '<div class="sky"><canvas aria-hidden="true"></canvas></div>', page, version, 'home')
@@ -363,7 +363,7 @@ def build(out):
         shutil.copyfile(SITE / name, out / name)
     # a mask from a file does not load when the page is opened from the disk
     style = (SITE / 'style.css').read_text(encoding='utf-8').replace('edge.svg', 'data:image/svg+xml;base64,' + base64.b64encode(EDGE.encode()).decode())
-    for name, text in (('icon.svg', icon(True)), ('logo.svg', icon(False)), ('style.css', style)):
+    for name, text in (('icon.svg', ICON), ('style.css', style)):
         (out / name).write_text(text, encoding='utf-8', newline='\n')
     version = hashlib.sha256(b''.join((SITE / n).read_bytes() for n in FILES + ('sprites.py',))).hexdigest()[:10]
     for lang in ('en', 'ru'):
