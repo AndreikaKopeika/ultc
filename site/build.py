@@ -19,6 +19,7 @@ from ultc.cli import compile_file
 from ultc.sim import Sim, text as shown
 from ultc.syntax import KEYWORDS
 
+from sprites import EDGE, LETTERS, SPRITES, icon, svg
 from texts import FUNCTIONS, GROUPS, PAGES, UI
 
 REPO = 'https://github.com/AndreikaKopeika/ultc'
@@ -37,6 +38,7 @@ TOKEN = {
     'csharp': r'(?P<com>//[^\n]*)|(?P<str>\$?"[^"\n]*")',
     'rust': r'(?P<com>//[^\n]*)|(?P<str>"[^"\n]*")',
 }
+FILES = ('style.css', 'pixels.js', 'site.js')
 esc = html.escape
 problems = []
 
@@ -158,8 +160,15 @@ def code_block(code, language, options, lang, where):
         if not printed:
             problems.append('%s\nnothing was printed' % where)
         out.append('<div class="says"><h4>%s</h4><pre>%s</pre></div>' % (ui['prints'], esc('\n'.join(printed), quote=False)))
-    out.append('<details><summary>%s</summary><div class="calls">%s</div></details></div>' % (ui['calls'](total), listing(plan)))
+    out.append('<details%s><summary>%s</summary><div class="calls">%s</div></details></div>' % (' open' if 'open' in options else '', ui['calls'](total), listing(plan)))
     return ''.join(out)
+
+
+def fenced(head, code, lang, where):
+    """head is what follows the three quotes: ult run="button*3" """
+    language, _, rest = head.partition(' ')
+    options = dict((k, v.strip('"')) for k, v in re.findall(r'(\w+)(?:=("[^"]*"|\S+))?', rest))
+    return code_block(code, language, options, lang, where)
 
 
 def inline(s, link):
@@ -183,13 +192,13 @@ FENCE = re.compile(r'^```(?:=$|.*?\n```$)', re.M | re.S)
 
 def page_source(lang, page):
     """An English page writes ```= for a code block that is the same as in the Russian page."""
-    text = (SITE / 'content' / lang / (page + '.md')).read_text(encoding='utf-8')
+    text = (SITE / 'content' / lang / page).read_text(encoding='utf-8')
     if lang == 'ru':
         return text
-    blocks = FENCE.findall((SITE / 'content' / 'ru' / (page + '.md')).read_text(encoding='utf-8'))
+    blocks = FENCE.findall((SITE / 'content' / 'ru' / page).read_text(encoding='utf-8'))
     here = len(FENCE.findall(text))
     if here != len(blocks):
-        problems.append('%s/%s.md: %d code blocks, the Russian page has %d' % (lang, page, here, len(blocks)))
+        problems.append('%s/%s: %d code blocks, the Russian page has %d' % (lang, page, here, len(blocks)))
         return text
     same = iter(blocks)
     return FENCE.sub(lambda m: (next(same), m[0])[m[0] != '```='], text)
@@ -203,10 +212,9 @@ def markdown(source, lang, page, link):
         line = lines[i]
         if line.startswith('```'):
             head = line[3:].strip()
-            language, _, rest = head.partition(' ')
-            options = dict((k, v.strip('"')) for k, v in re.findall(r'(\w+)(?:=("[^"]*"|\S+))?', rest))
+            language = head.partition(' ')[0]
             end = lines.index('```', i + 1)
-            block = code_block('\n'.join(lines[i + 1:end]), language, options, lang, '%s/%s:%d' % (lang, page, i + 1))
+            block = fenced(head, '\n'.join(lines[i + 1:end]), lang, '%s/%s:%d' % (lang, page, i + 1))
             if tabs is None:
                 out.append(block)
             else:
@@ -282,13 +290,13 @@ def function_tables(lang, heads):
     return ''.join(out)
 
 
-def frame(lang, page, title, body, version, kind):
+def frame(lang, page, title, sky, body, version, kind):
     ui, other = UI[lang], 'en' if lang == 'ru' else 'ru'
     root = '../' if lang == 'ru' else ''
     there = ('../' if lang == 'ru' else 'ru/') + page + '.html'
     here = ' aria-current="page"'
     return f'''<!doctype html>
-<html lang="{lang}">
+<html lang="{lang}" class="{kind}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
@@ -297,13 +305,13 @@ def frame(lang, page, title, body, version, kind):
 <link rel="alternate" hreflang="{other}" href="{there}">
 <link rel="icon" href="{root}icon.svg?v={version}">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;700&family=JetBrains+Mono:wght@400;700&family=Sofia+Sans+Condensed:wght@800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;700&family=Handjet:wght@700&family=JetBrains+Mono:wght@400;700&display=swap">
 <link rel="stylesheet" href="{root}style.css?v={version}">
 </head>
-<body class="{kind}">
+<body>
 <a class="skip" href="#main">{ui['skip']}</a>
 <header class="top">
-<a class="logo" href="index.html">ultc</a>
+<a class="logo" href="index.html" aria-label="ultc"><img src="{root}logo.svg?v={version}" alt="" width="48" height="48">{LETTERS if kind == 'doc' else ''}</a>
 <nav aria-label="{ui['site']}">
 <a href="start.html"{here if page == 'start' else ''}>{ui['start']}</a>
 <a href="how.html"{here if kind == 'doc' and page not in ('start', 'examples') else ''}>{ui['docs']}</a>
@@ -312,8 +320,10 @@ def frame(lang, page, title, body, version, kind):
 <a href="{there}" hreflang="{other}" lang="{other}">{'English' if other == 'en' else 'Русский'}</a>
 </nav>
 </header>
+{sky}
 {body}
 <footer><p>ultc {VERSION}. {ui['license']}</p><p><a href="{REPO}/issues">{ui['issues']}</a></p></footer>
+<script src="{root}pixels.js?v={version}"></script>
 <script src="{root}site.js?v={version}"></script>
 </body>
 </html>
@@ -336,20 +346,23 @@ def home(lang, titles, version):
     for language, (_, end) in LANGUAGES.items():
         source = (folder / ('hit.' + end)).read_text(encoding='utf-8').strip()
         tabs.append((language, code_block(source, language, {}, lang, '%s/hit.%s' % (lang, end))))
-    contents = ''.join('<section><h3>%s</h3><ul>%s</ul></section>' % (
-        names[lang], ''.join('<li><a href="%s.html">%s</a></li>' % (p, titles[p]) for p in pages)) for names, pages in GROUPS)
-    page = (folder / 'index.html').read_text(encoding='utf-8')
-    for name, value in {'scene': (SITE / 'scene.svg').read_text(encoding='utf-8'), 'code': rows(code, 'ult', report.line_costs(plan)),
+    groups = ['<section><h3>%s</h3><ul>%s</ul></section>' % (
+        names[lang], ''.join('<li><a href="%s.html">%s%s</a></li>' % (p, svg(p), titles[p]) for p in pages)) for names, pages in GROUPS]
+    contents = ''.join('<div>%s</div>' % ''.join(groups[n] for n in column) for column in ((0, 3, 5), (1,), (2, 4)))
+    page = FENCE.sub(lambda m: fenced(m[0].split('\n')[0][3:], '\n'.join(m[0].split('\n')[1:-1]), lang, lang + '/index.html'), page_source(lang, 'index.html'))
+    for name, value in {'code': rows(code, 'ult', report.line_costs(plan)),
                         'calls': listing(plan), 'count': str(counts[0]), 'data': data, 'tabs': tab_set(tabs), 'contents': contents,
                         'repo': REPO}.items():
         page = page.replace('{%s}' % name, value)
-    return frame(lang, 'index', ui['title'], page, version, 'home')
+    return frame(lang, 'index', ui['title'], '<div class="sky"><canvas aria-hidden="true"></canvas></div>', page, version, 'home')
 
 
 def build(out):
-    for name in ('style.css', 'site.js', 'icon.svg'):
+    for name in FILES:
         shutil.copyfile(SITE / name, out / name)
-    version = hashlib.sha256(b''.join((SITE / n).read_bytes() for n in ('style.css', 'site.js', 'icon.svg'))).hexdigest()[:10]
+    for name, text in (('icon.svg', icon(True)), ('logo.svg', icon(False)), ('edge.svg', EDGE)):
+        (out / name).write_text(text, encoding='utf-8', newline='\n')
+    version = hashlib.sha256(b''.join((SITE / n).read_bytes() for n in FILES + ('sprites.py',))).hexdigest()[:10]
     for lang in ('en', 'ru'):
         ui, folder = UI[lang], out / ('ru' if lang == 'ru' else '')
         folder.mkdir(exist_ok=True)
@@ -362,7 +375,7 @@ def build(out):
                 name, _, anchor = to.partition('#')
                 wanted.append((page, name or page, anchor))
                 return (name + '.html' if name else '') + ('#' + anchor if anchor else '')
-            pages[page] = markdown(page_source(lang, page), lang, page + '.md', link)
+            pages[page] = markdown(page_source(lang, page + '.md'), lang, page + '.md', link)
         for page, name, anchor in wanted:
             ids = {h[0] for h in pages[name][2]} if name in pages else None
             if ids is None or anchor and anchor not in ids and 'id="%s"' % anchor not in pages[name][1]:
@@ -371,17 +384,18 @@ def build(out):
         titles = {p: pages[p][0] for p in PAGES}
         for n, page in enumerate(PAGES):
             title, body, heads = pages[page]
-            menu = ''.join('<h3>%s</h3><ul>%s</ul>' % (names[lang], ''.join('<li><a href="%s.html"%s>%s</a></li>' % (
-                p, ' aria-current="page"' if p == page else '', titles[p]) for p in group)) for names, group in GROUPS)
+            menu = ''.join('<h3>%s</h3><ul>%s</ul>' % (names[lang], ''.join('<li><a href="%s.html"%s>%s%s</a></li>' % (
+                p, ' aria-current="page"' if p == page else '', svg(p), titles[p]) for p in group)) for names, group in GROUPS)
             toc = ''.join('<li><a href="#%s">%s</a></li>' % (h, esc(name)) for h, name, level in heads if level == 2)
             step = ''.join('<a class="%s" href="%s.html"><span>%s</span>%s</a>' % (side, PAGES[k], ui[side], titles[PAGES[k]])
                            for side, k in (('prev', n - 1), ('next', n + 1)) if 0 <= k < len(PAGES))
+            sky = '<div class="sky"><canvas data-sprite="%s" aria-hidden="true"></canvas><div class="title"><h1>%s</h1></div></div>' % ('/'.join(SPRITES[page]), title)
             body = f'''<div class="sheet">
 <details class="menu" open><summary>{ui['contents']}</summary><nav aria-label="{ui['contents']}">{menu}</nav></details>
-<main id="main"><h1>{title}</h1>{body}<nav class="step" aria-label="{ui['pages']}">{step}</nav></main>
+<main id="main">{body}<nav class="step" aria-label="{ui['pages']}">{step}</nav></main>
 <aside><nav aria-label="{ui['here']}"><h3>{ui['here']}</h3><ul>{toc}</ul></nav></aside>
 </div>'''
-            (folder / (page + '.html')).write_text(frame(lang, page, title + ' · ultc', body, version, 'doc'), encoding='utf-8', newline='\n')
+            (folder / (page + '.html')).write_text(frame(lang, page, title + ' · ultc', sky, body, version, 'doc'), encoding='utf-8', newline='\n')
         (folder / 'index.html').write_text(home(lang, titles, version), encoding='utf-8', newline='\n')
     (out / '.nojekyll').write_text('')
 

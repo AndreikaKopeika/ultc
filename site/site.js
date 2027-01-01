@@ -33,38 +33,48 @@ try { if (localStorage.language) choose(localStorage.language); } catch {}
 const menu = document.querySelector(".menu");
 if (menu && matchMedia("(max-width: 860px)").matches) menu.open = false;
 
-// Home: every press shows what the simulator recorded for it when the page was built.
-const hero = document.querySelector(".hero");
-if (hero) {
-  const presses = JSON.parse(document.getElementById("presses").textContent);
-  const press = hero.querySelector(".press"), scene = hero.querySelector(".scene"), label = scene.querySelector(".label");
-  const calls = all(".calls li", hero), lines = all(".code span[data-l]", hero);
-  const names = [press.textContent, press.dataset.again];
-  let at = 0;
+const canvas = document.querySelector(".sky canvas"), home = document.getElementById("presses");
+const world = new World(canvas, {
+  sprite: canvas.dataset.sprite,
+  toys: !!home,
+  night: !home && matchMedia("(prefers-color-scheme: dark)").matches,
+});
 
-  function show() {
+// Home: every press shows what the simulator recorded for it when the page was built.
+if (home) {
+  const presses = JSON.parse(home.textContent), press = document.querySelector(".press");
+  const calls = all(".work .calls li"), lines = all(".work .code span[data-l]");
+  const names = [press.textContent, press.dataset.again];
+  let at = 0, timers = [];
+
+  function show(slow) {
     const now = presses[at];
-    hero.classList.toggle("off", !now.on);
-    label.textContent = now.label;
-    label.setAttribute("font-size", now.label.length > 3 ? 21 : 46);
-    hero.querySelector(".count").textContent = now.calls.length;
+    timers.forEach(clearTimeout);
+    timers = [];
     for (const li of calls) {
-      li.classList.remove("ran");
+      li.classList.remove("ran", "now");
       li.querySelector("output").textContent = "";
     }
-    for (const [list, n, value] of now.calls) {
-      const li = hero.querySelector(`[data-c="${list}-${n}"]`);
-      li.classList.add("ran");
-      li.querySelector("output").textContent = value;
-    }
+    now.calls.forEach(([list, n, value], i) => {
+      const li = document.querySelector(`[data-c="${list}-${n}"]`);
+      const run = () => {
+        li.classList.add("ran", "now");
+        li.querySelector("output").textContent = value;
+        timers.push(setTimeout(() => li.classList.remove("now"), 160));
+      };
+      slow ? timers.push(setTimeout(run, i * 45)) : (run(), li.classList.remove("now"));
+    });
+    document.querySelector(".count").textContent = now.calls.length;
+    document.documentElement.classList.toggle("night", !now.on);
     press.textContent = names[at === presses.length - 1 ? 1 : 0];
+    world.light(now.on, now.label);
   }
-  press.onclick = scene.onclick = () => {
+  world.onpress = () => {
     at = (at + 1) % presses.length;
-    scene.classList.add("down");
-    setTimeout(() => scene.classList.remove("down"), 130);
-    show();
+    show(true);
+    if (at === presses.length - 1) world.pop();
   };
+  press.onclick = () => world.press();
   show();
 
   const mark = (line) => {
