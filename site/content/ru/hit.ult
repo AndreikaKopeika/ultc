@@ -1,0 +1,13 @@
+# Ударь ящик, и лампа переключится.
+use crate "" Rigidbody
+use lamp "Lamp"
+
+expose FORCE = 2
+
+var hits: int = 0
+
+event crate collisionEnter:
+    if param0.relativeVelocity.magnitude > FORCE:
+        hits += 1
+        lamp.SetActive(!lamp.activeSelf)
+        print(f"hit {hits}")

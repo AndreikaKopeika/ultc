@@ -72,4 +72,7 @@ other languages see [docs/languages.md](docs/languages.md#completion).
 - [docs/languages.md](docs/languages.md): Python, JavaScript, C# and Rust
 - [docs/toolchain.md](docs/toolchain.md): command line, simulator, Unity, tests
 
+The website with a quick start and examples, in Russian and English, is in `site/`.
+`python site/build.py` writes it to `site/out`.
+
 License: [MIT](LICENSE)

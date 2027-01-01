@@ -69,8 +69,8 @@ as only whole numbers are put into it.
 | `triggerEnter`, `triggerStay`, `triggerExit` | a collider in a trigger |
 | `collisionEnter`, `collisionStay`, `collisionExit` | a collision |
 
-Any other UltEvent of a component is reached by its class and field:
-`event target SomeComponent._SomeEvent:`. A missing component of an event is added.
+Any other UltEvent of a component is reached by the name of its field, when `use` names the component:
+`event zone onZoneEnterOneShot:`. A missing component of an event is added.
 
 What an event passes is called `param0`, `param1` and so on:
 

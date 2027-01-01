@@ -1,0 +1,41 @@
+<main id="main">
+<div class="hero">
+<div class="first">
+<div>
+<h1>Пишите моды для BONELAB кодом</h1>
+<p>BONELAB не запускает C# из модов, зато выполняет UltEvents, списки вызовов внутри префаба. ultc собирает такие списки из обычного скрипта. Игрокам ничего ставить не нужно.</p>
+<p class="go"><a href="start.html">Быстрый старт</a><a href="how.html">Документация</a></p>
+</div>
+{scene}
+</div>
+<div class="work">
+<div class="under"><button class="press" type="button" data-again="Вкрутить новую">Нажать кнопку</button>
+<p>Вызовов за это нажатие: <b class="count">{count}</b>. Красным показано, что вернул каждый. Число на жёлтом поле говорит, сколько вызовов сделала строка.</p></div>
+<div><h2>Скрипт этой лампы</h2><div class="code"><pre class="cost">{code}</pre></div></div>
+<div><h2>UltEvents, которые из него вышли</h2><div class="calls">{calls}</div></div>
+</div>
+</div>
+<script type="application/json" id="presses">{data}</script>
+
+<section class="band black"><div class="two">
+<div>
+<h2>Пять языков на выбор</h2>
+<p>Кроме своего языка ultc понимает Python, JavaScript, C# и Rust. Результат одинаковый, поэтому берите тот, который знаете.</p>
+<p>Если не знаете ни одного, начните с ultc: в нём меньше всего лишнего.</p>
+<p><a href="python.html">Python</a>, <a href="javascript.html">JavaScript</a>, <a href="csharp.html">C#</a>, <a href="rust.html">Rust</a></p>
+</div>
+{tabs}
+</div></section>
+
+<section class="band"><div class="facts">
+<div><h3>Ошибки видны до игры</h3><p>Имена методов и типы сверяются со списком того, что есть в BONELAB. ultc покажет строку и подскажет похожее имя. <a href="errors.html">Частые ошибки</a></p></div>
+<div><h3>Можно запустить без Unity</h3><p>Симулятор выполняет скрипт на компьютере и показывает каждый вызов с результатом. <a href="simulator.html">Симулятор</a></p></div>
+<div><h3>Цена каждой строки</h3><p>Вызовы UltEvents медленные, поэтому компилятор ищет запись с наименьшим их числом и показывает, на что они уходят. <a href="speed.html">Скорость</a></p></div>
+</div></section>
+
+<section class="band yellow"><div>
+<h2>Документация</h2>
+<p>Если вы здесь впервые, пройдите <a href="start.html">быстрый старт</a>. Попробовать ultc без установки можно <a href="https://andreikakopeika.github.io/marrow-kit/ru/playground/">прямо в браузере</a>.</p>
+<div class="contents">{contents}</div>
+</div></section>
+</main>

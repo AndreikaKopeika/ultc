@@ -2,11 +2,14 @@
 import os
 import re
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path[:0] = [ROOT, os.path.join(ROOT, 'site')]
 
+import build
 import ultc
 
 LANGUAGES = {'ult': 'ult', 'python': 'python', 'js': 'javascript', 'csharp': 'csharp', 'rust': 'rust'}
@@ -37,6 +40,13 @@ class DocumentationTests(unittest.TestCase):
         old = {'dist2', 'dot2', 'vlerp', 'vlerpu', 'vmax', 'vmin', 'vmoveto', 'vslerp', 'qangle', 'qlerp', 'qslerp', 'color'}
         names = set(ultc.builtins.FUNCS) | set(ultc.builtins.SPECIAL) | set(ultc.builtins.CONSTS) | set(ultc.builtins.PROPERTIES)
         self.assertEqual(names - listed - old, set())
+
+    def test_website(self):
+        """Its scripts compile, scripts with a mistake do not, links lead somewhere, every function is described."""
+        build.problems.clear()
+        with tempfile.TemporaryDirectory() as out:
+            build.build(Path(out))
+        self.assertEqual(build.problems, [])
 
 
 if __name__ == '__main__':

@@ -1,0 +1,41 @@
+<main id="main">
+<div class="hero">
+<div class="first">
+<div>
+<h1>Write BONELAB mods in code</h1>
+<p>BONELAB does not run C# from mods, but it does run UltEvents, lists of calls inside a prefab. ultc builds such lists from an ordinary script. Players have nothing to install.</p>
+<p class="go"><a href="start.html">Quick start</a><a href="how.html">Documentation</a></p>
+</div>
+{scene}
+</div>
+<div class="work">
+<div class="under"><button class="press" type="button" data-again="Fit a new one">Press the button</button>
+<p>Calls made by this press: <b class="count">{count}</b>. What each one returned is in red. A number on the yellow strip is how many calls the line made.</p></div>
+<div><h2>The script of this lamp</h2><div class="code"><pre class="cost">{code}</pre></div></div>
+<div><h2>The UltEvents it became</h2><div class="calls">{calls}</div></div>
+</div>
+</div>
+<script type="application/json" id="presses">{data}</script>
+
+<section class="band black"><div class="two">
+<div>
+<h2>Five languages to choose from</h2>
+<p>Besides its own language, ultc understands Python, JavaScript, C# and Rust. The result is the same, so take the one you know.</p>
+<p>If you know none of them, start with ultc: it has the least to learn.</p>
+<p><a href="python.html">Python</a>, <a href="javascript.html">JavaScript</a>, <a href="csharp.html">C#</a>, <a href="rust.html">Rust</a></p>
+</div>
+{tabs}
+</div></section>
+
+<section class="band"><div class="facts">
+<div><h3>Mistakes show before the game</h3><p>Method names and types are checked against a list of what BONELAB has. ultc shows the line and suggests a similar name. <a href="errors.html">Common mistakes</a></p></div>
+<div><h3>Runs without Unity</h3><p>The simulator runs a script on your computer and shows every call with its result. <a href="simulator.html">Simulator</a></p></div>
+<div><h3>The price of every line</h3><p>UltEvents calls are slow, so the compiler looks for the form with the fewest of them and shows where they go. <a href="speed.html">Speed</a></p></div>
+</div></section>
+
+<section class="band yellow"><div>
+<h2>Documentation</h2>
+<p>If you are new here, go through the <a href="start.html">quick start</a>. You can try ultc without installing it, <a href="https://andreikakopeika.github.io/marrow-kit/playground/">in the browser</a>.</p>
+<div class="contents">{contents}</div>
+</div></section>
+</main>

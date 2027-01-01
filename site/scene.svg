@@ -1,0 +1,23 @@
+<svg class="scene" viewBox="0 0 700 470" aria-hidden="true">
+<g fill="var(--panel)"><path d="M0 26h222v170H0zM234 26h232v170H234zM478 26h222v170H478zM0 208h222v166H0zM234 208h232v166H234zM478 208h222v166H478z"/></g>
+<path fill="var(--floor)" d="M0 386h700v84H0z"/>
+<path fill="#fff2a8" style="opacity:var(--beam)" d="M176 150h168l146 256H30z"/>
+<ellipse fill="#fffbe2" style="opacity:var(--beam)" cx="260" cy="408" rx="230" ry="24"/>
+<path fill="var(--metal)" d="M256 0h8v62h-8z"/>
+<path fill="var(--metal)" d="M236 58h48l12 22h-72z"/>
+<path fill="var(--metal)" d="M224 78h72c34 10 58 38 62 76H162c4-38 28-66 62-76z"/>
+<path fill="#fff" opacity=".22" d="M224 78h14c-32 14-50 40-54 76h-22c4-38 28-66 62-76z"/>
+<path fill="var(--glass)" d="M206 154h108c0 30-24 50-54 50s-54-20-54-50z"/>
+<g class="crate">
+<path fill="#6b5a2a" d="M88 330h100v86H88z"/><path fill="#8d7836" d="M88 330h100v12H88zM88 404h100v12H88zM88 330h12v86H88zM176 330h12v86h-12z"/>
+<path fill="#8d7836" d="M104 342h16l56 62h-16z"/>
+</g>
+<path fill="#0008" d="M398 418h250l30 20H372z"/>
+<path fill="#e9e7de" d="M412 286h212l16 134H396z"/>
+<path fill="#c9c6b8" d="M596 286h28l16 134h-30z"/>
+<path fill="#fff" d="M424 254h188l12 32H412z"/>
+<path fill="#161614" d="M432 322h154v64H430z"/>
+<text class="label" x="508" y="370" text-anchor="middle" font-size="46" font-weight="700" font-family="JetBrains Mono, Consolas, monospace" fill="#ffd21a">1</text>
+<path fill="#161614" d="M446 252c0-12 32-20 72-20s72 8 72 20v10c0 11-32 18-72 18s-72-7-72-18z"/>
+<g class="cap"><path fill="#a92409" d="M460 214h116v32c0 10-26 17-58 17s-58-7-58-17z"/><ellipse fill="#e8401c" cx="518" cy="214" rx="58" ry="17"/><path fill="#ff8b6e" d="M474 211c4-8 22-12 42-12v5c-18 0-32 3-36 9z"/></g>
+</svg>

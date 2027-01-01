@@ -1,0 +1,15 @@
+use button "Button" UltEventHolder
+use lamp   "Lamp"   Light
+use label  "Label"  TextMesh
+
+flag on
+var clicks: int = 0
+
+event button holder:
+    on = !on
+    clicks += 1
+    lamp.enabled = on
+    label.text = f"{clicks}"
+    if clicks >= 7:
+        lamp.enabled = false
+        label.text = "сгорела"
