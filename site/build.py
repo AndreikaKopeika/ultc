@@ -3,6 +3,7 @@
 Every script in the pages is compiled here. The number in front of a line is how many calls it makes, and
 what a script prints comes from the simulator. A script or a link that does not work stops the build.
 """
+import base64
 import hashlib
 import html
 import json
@@ -360,7 +361,9 @@ def home(lang, titles, version):
 def build(out):
     for name in FILES:
         shutil.copyfile(SITE / name, out / name)
-    for name, text in (('icon.svg', icon(True)), ('logo.svg', icon(False)), ('edge.svg', EDGE)):
+    # a mask from a file does not load when the page is opened from the disk
+    style = (SITE / 'style.css').read_text(encoding='utf-8').replace('edge.svg', 'data:image/svg+xml;base64,' + base64.b64encode(EDGE.encode()).decode())
+    for name, text in (('icon.svg', icon(True)), ('logo.svg', icon(False)), ('style.css', style)):
         (out / name).write_text(text, encoding='utf-8', newline='\n')
     version = hashlib.sha256(b''.join((SITE / n).read_bytes() for n in FILES + ('sprites.py',))).hexdigest()[:10]
     for lang in ('en', 'ru'):
